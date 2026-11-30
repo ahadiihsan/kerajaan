@@ -5,7 +5,9 @@ import { clamp, lerp, pick, R, V3 } from '../utils/math';
 import { fmtTime, phaseName, PRESETS, weatherName, world } from '../core/WorldState';
 import { idx, inGrid, N, ORIGIN, PCW, T, ti, tj, WATER_Y, WorldGrid } from '../world/WorldGrid';
 import type { ProceduralTextures } from '../world/Textures';
-import type { WorldBuildings } from '../world/Buildings';
+import type { HouseRecord, WorldBuildings } from '../world/Buildings';
+import { ROOM_CONFIG } from '../world/RoomCatalog';
+import type { RoomScene } from '../world/RoomScene';
 import type { WorldVegetation } from '../world/Vegetation';
 import type { WorldWildlife } from '../world/Wildlife';
 import type { Pool } from '../core/Particles';
@@ -15,6 +17,7 @@ import type { Dragon } from '../entities/Dragon';
 import { HOUSE_WOOD_COST, MOVE_KEYS, STRIKES_TO_FELL, type HeroController, type MoveDirection } from '../entities/HeroController';
 import type { Villager } from '../entities/Villager';
 import { itemIcon, type ItemIcon } from './ItemIcons';
+import type { RoomEditorHUD } from './RoomEditorHUD';
 import type { MultiplayerManager } from '../multiplayer/MultiplayerManager';
 
 type BagEntry = {
@@ -43,7 +46,7 @@ export class HUD {
   private statKey = '';
   private bubbleUntil = 0;
   private dragMode: 'orbit' | 'pan' | null = null;
-  private downPos: { x: number; y: number } | null = null;
+  private downPos: { x: number; y: number; button: number } | null = null;
   private pinch0 = 0;
   private stickPointer: number | null = null;
   private readonly movePad = $('movePad');
@@ -104,6 +107,10 @@ export class HUD {
   private readonly villagers: Villager[];
   private readonly hero: HeroController;
   private readonly multiplayer: MultiplayerManager;
+  private readonly roomScene: RoomScene;
+  private readonly roomEditor: RoomEditorHUD;
+  private readonly onEnterHouse: (house: HouseRecord) => void;
+  private readonly onExitRoom: () => void;
 
   constructor(opts: {
     engine: Engine;
@@ -119,6 +126,10 @@ export class HUD {
     villagers: Villager[];
     hero: HeroController;
     multiplayer: MultiplayerManager;
+    roomScene: RoomScene;
+    roomEditor: RoomEditorHUD;
+    onEnterHouse: (house: HouseRecord) => void;
+    onExitRoom: () => void;
   }) {
     this.engine = opts.engine;
     this.fishingVisuals = new FishingVisuals(opts.engine.scene);
@@ -133,6 +144,10 @@ export class HUD {
     this.villagers = opts.villagers;
     this.hero = opts.hero;
     this.multiplayer = opts.multiplayer;
+    this.roomScene = opts.roomScene;
+    this.roomEditor = opts.roomEditor;
+    this.onEnterHouse = opts.onEnterHouse;
+    this.onExitRoom = opts.onExitRoom;
 
     this.selRing = new THREE.Mesh(
       new THREE.RingGeometry(0.4, 0.55, 28),
@@ -880,7 +895,7 @@ export class HUD {
         this.pinch0 = Math.hypot(a.x - b.x, a.y - b.y);
       }
       this.dragMode = e.button === 2 || e.shiftKey ? 'pan' : 'orbit';
-      this.downPos = this.pointers.size === 1 && e.button === 0 && !e.shiftKey ? { x: e.clientX, y: e.clientY } : null;
+      this.downPos = this.pointers.size === 1 && !e.shiftKey ? { x: e.clientX, y: e.clientY, button: e.button } : null;
       canvas.classList.add('drag');
     });
 
@@ -897,10 +912,11 @@ export class HUD {
       if (this.downPos && Math.hypot(e.clientX - this.downPos.x, e.clientY - this.downPos.y) < 6) return;
       this.downPos = null;
       this.engine.lastInput = world.T;
+      const inRoom = this.hero.location !== 'village';
       if (this.pointers.size === 2) {
         const [a, b] = [...this.pointers.values()];
         const d = Math.hypot(a.x - b.x, a.y - b.y);
-        if (this.pinch0) this.engine.goal.dist = clamp((this.engine.goal.dist * this.pinch0) / d, 16, 120);
+        if (this.pinch0) this.engine.goal.dist = clamp((this.engine.goal.dist * this.pinch0) / d, inRoom ? 8 : 16, inRoom ? 28 : 120);
         this.pinch0 = d;
         return;
       }
@@ -912,8 +928,13 @@ export class HUD {
         const f = new V3(-Math.sin(this.engine.goal.yaw), 0, -Math.cos(this.engine.goal.yaw));
         const r = new V3(Math.cos(this.engine.goal.yaw), 0, -Math.sin(this.engine.goal.yaw));
         this.engine.goal.target.addScaledVector(r, -dx * s).addScaledVector(f, dy * s);
-        this.engine.goal.target.x = clamp(this.engine.goal.target.x, -ORIGIN, N - ORIGIN);
-        this.engine.goal.target.z = clamp(this.engine.goal.target.z, -ORIGIN, N - ORIGIN);
+        if (inRoom) {
+          this.engine.goal.target.x = clamp(this.engine.goal.target.x, -ROOM_CONFIG.width / 2, ROOM_CONFIG.width / 2);
+          this.engine.goal.target.z = clamp(this.engine.goal.target.z, -ROOM_CONFIG.height / 2, ROOM_CONFIG.height / 2);
+        } else {
+          this.engine.goal.target.x = clamp(this.engine.goal.target.x, -ORIGIN, N - ORIGIN);
+          this.engine.goal.target.z = clamp(this.engine.goal.target.z, -ORIGIN, N - ORIGIN);
+        }
         this.follow = this.followHero = false;
         this.syncFollow();
       }
@@ -929,9 +950,28 @@ export class HUD {
       if (
         clickStart &&
         Math.hypot(e.clientX - clickStart.x, e.clientY - clickStart.y) < 6 &&
-        e.type === 'pointerup' &&
-        e.button === 0
+        e.type === 'pointerup'
       ) {
+        this.ndc.set((e.clientX / window.innerWidth) * 2 - 1, (-e.clientY / window.innerHeight) * 2 + 1);
+        this.ray.setFromCamera(this.ndc, this.engine.camera);
+
+        if (this.hero.location !== 'village') {
+          if (this.roomEditor.handleRoomClick(this.ray, clickStart.button)) return;
+          if (clickStart.button !== 0) return;
+          if (this.roomScene.pickDoorMat(this.ray)) {
+            this.hero.walkToMapTile(ROOM_CONFIG.doorTile[0], ROOM_CONFIG.doorTile[1], () => this.onExitRoom());
+            return;
+          }
+          const pt = this.roomScene.pickFloorPoint(this.ray);
+          if (pt) {
+            const ri = clamp(this.roomScene.grid.ti(pt.x), 0, ROOM_CONFIG.width - 1);
+            const rj = clamp(this.roomScene.grid.tj(pt.z), 0, ROOM_CONFIG.height - 1);
+            this.hero.walkToMapTile(ri, rj);
+          }
+          return;
+        }
+
+        if (clickStart.button !== 0) return;
         const villager = this.pickAt(e.clientX, e.clientY);
         const point = this.pickMapPoint();
         const tile: [number, number] | null = point ? [ti(point.x), tj(point.z)] : null;
@@ -986,6 +1026,12 @@ export class HUD {
         } else if (villager) {
           this.select(villager);
         } else {
+          const clickedHouse = this.pickHouse() ?? (tile ? this.buildings.findHouseAtDoor(...tile) : undefined);
+          if (clickedHouse) {
+            this.select(null);
+            this.hero.walkToMapTile(clickedHouse.door[0], clickedHouse.door[1], () => this.onEnterHouse(clickedHouse));
+            return;
+          }
           this.select(null);
           if (tile) this.hero.walkToMapTile(...tile);
         }
@@ -999,7 +1045,12 @@ export class HUD {
       (e) => {
         e.preventDefault();
         this.engine.lastInput = world.T;
-        this.engine.goal.dist = clamp(this.engine.goal.dist * Math.exp(e.deltaY * 0.0012), 16, 120);
+        const inRoom = this.hero.location !== 'village';
+        this.engine.goal.dist = clamp(
+          this.engine.goal.dist * Math.exp(e.deltaY * 0.0012),
+          inRoom ? 8 : 16,
+          inRoom ? 28 : 120
+        );
       },
       { passive: false }
     );
@@ -1013,7 +1064,7 @@ export class HUD {
       if (document.hidden) this.clearPlayerMovement();
     });
     window.addEventListener('keydown', (e) => {
-      if (this.bag.open || this.quantityDialog.open) return;
+      if (this.bag.open || this.quantityDialog.open || this.roomEditor.isModalOpen()) return;
       if (this.cast) {
         const target = e.target as HTMLElement | null;
         if (e.code === 'Space' && this.fishingRound &&
@@ -1039,15 +1090,40 @@ export class HUD {
       }
       if (!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey &&
           !target?.isContentEditable && !target?.matches('input, textarea, select')) {
-        if (e.code === 'KeyB') {
+        if (this.hero.location !== 'village' && this.roomEditor.handleKeyDown(e)) {
+          return;
+        }
+        if (e.code === 'KeyE') {
+          if (this.hero.location !== 'village') {
+            if (
+              !this.roomEditor.editMode &&
+              this.hero.i === ROOM_CONFIG.doorTile[0] &&
+              this.hero.j === ROOM_CONFIG.doorTile[1]
+            ) {
+              e.preventDefault();
+              this.onExitRoom();
+              return;
+            }
+          } else {
+            const house = this.buildings.findHouseAtDoor(this.hero.i, this.hero.j);
+            if (house) {
+              e.preventDefault();
+              this.onEnterHouse(house);
+              return;
+            }
+          }
+        }
+        if (this.hero.location === 'village' && e.code === 'KeyB') {
           e.preventDefault();
           $('openBag').click();
           return;
         }
-        const slot = this.slotButtons[Number(e.key) - 1];
-        if (slot) {
-          slot.click();
-          return;
+        if (this.hero.location === 'village') {
+          const slot = this.slotButtons[Number(e.key) - 1];
+          if (slot) {
+            slot.click();
+            return;
+          }
         }
       }
       const direction = MOVE_KEYS.get(e.code);
@@ -1071,6 +1147,10 @@ export class HUD {
       }
       this.audio.resume();
       if (e.key === 'Escape') {
+        if (this.hero.location !== 'village') {
+          if (!this.roomEditor.handleKeyDown(e)) this.onExitRoom();
+          return;
+        }
         this.hero.setRodMode(false);
         this.hero.setBlueprintMode(false);
         this.hero.setBowMode(false);
@@ -1118,6 +1198,15 @@ export class HUD {
     return typeof deerIndex === 'number' ? { hit, deerIndex } : undefined;
   }
 
+  private pickHouse(): HouseRecord | undefined {
+    const hit = this.ray.intersectObjects(
+      this.buildings.houses.map((h) => h.g),
+      true
+    )[0];
+    const houseId = hit?.object.userData.houseId;
+    return typeof houseId === 'string' ? this.buildings.findHouseById(houseId) : undefined;
+  }
+
   private pickMapPoint(): THREE.Vector3 | null {
     const hit = this.ray.intersectObjects(this.mapSurfaces, false).find((c) => c.face && c.face.normal.y > 0.5);
     return hit ? hit.point : null;
@@ -1134,8 +1223,14 @@ export class HUD {
 
   private hoverPick(e: PointerEvent): void {
     const n = performance.now();
-    if (n - this.hoverT < 90) return;
+    if (n - this.hoverT < (this.roomEditor.editMode ? 16 : 90)) return;
     this.hoverT = n;
+    if (this.hero.location !== 'village') {
+      this.ndc.set((e.clientX / window.innerWidth) * 2 - 1, (-e.clientY / window.innerHeight) * 2 + 1);
+      this.ray.setFromCamera(this.ndc, this.engine.camera);
+      this.engine.canvas.style.cursor = this.roomEditor.handleRoomHover(this.ray).cursor;
+      return;
+    }
     const villager = this.pickAt(e.clientX, e.clientY);
     const tile = this.hero.buildingSite || this.hero.rodEquipped ? this.pickMapTile() : null;
     this.engine.canvas.style.cursor =
@@ -1146,7 +1241,8 @@ export class HUD {
             (tile && this.hero.isBlueprintTile(...tile)) ||
             this.pickWood() ||
             this.pickMeat() ||
-            (this.hero.axeEquipped && this.pickTree())
+            (this.hero.axeEquipped && this.pickTree()) ||
+            this.pickHouse()
           ? 'pointer'
           : '';
   }
@@ -1193,25 +1289,46 @@ export class HUD {
     this.speechBubble.classList.toggle('hide', now >= this.bubbleUntil);
 
     for (const peer of this.multiplayer.peers.values()) {
-      this.updateNameLabel(peer.labelEl, peer.mesh, 2.12, true);
+      this.updateNameLabel(peer.labelEl, peer.mesh, 2.12, peer.mesh.visible);
       peer.updateBubbleVisibility(now);
     }
 
+    const inVillage = this.hero.location === 'village';
     this.villagers.forEach((v, i) =>
       this.updateNameLabel(
         this.npcNameLabels[i],
         v.mesh,
         1.5 * v.sc + 0.24,
-        !v.hidden && Math.hypot(v.x - this.hero.x, v.z - this.hero.z) <= this.npcNameRange
+        inVillage && !v.hidden && Math.hypot(v.x - this.hero.x, v.z - this.hero.z) <= this.npcNameRange
       )
     );
   }
 
   public updateUI(dt: number): void {
+    const inRoom = this.hero.location !== 'village';
+    $('toolBar').hidden = inRoom;
+    $('buildStatus').classList.toggle('hide', inRoom || !this.hero.buildingSite);
     this.updateFishing(dt);
     if ((this.uiT += dt) < 0.1) return;
     this.uiT = 0;
     this.refreshInventory();
+    if (!this.hero.step) {
+      if (inRoom) {
+        const atDoor =
+          !this.roomEditor.editMode &&
+          this.hero.i === ROOM_CONFIG.doorTile[0] &&
+          this.hero.j === ROOM_CONFIG.doorTile[1];
+        this.roomEditor.setDoorPrompt(atDoor ? 'Press E or tap · Exit House' : null, atDoor ? () => this.onExitRoom() : null);
+      } else {
+        const house = this.buildings.findHouseAtDoor(this.hero.i, this.hero.j);
+        this.roomEditor.setDoorPrompt(
+          house ? `Press E or tap · Enter ${house.label}` : null,
+          house ? () => this.onEnterHouse(house) : null
+        );
+      }
+    } else {
+      this.roomEditor.setDoorPrompt(null, null);
+    }
     const tEl = $('time') as HTMLInputElement;
     const wEl = $('weather') as HTMLInputElement;
     if (document.activeElement !== tEl) tEl.value = world.time.toFixed(2);
