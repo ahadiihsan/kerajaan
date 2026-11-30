@@ -56,6 +56,7 @@ export class PlayerEquipment {
   private readonly blade = new THREE.Vector3();
   private readonly side = new THREE.Vector3();
   private readonly axeBasis = new THREE.Matrix4();
+  private readonly hookedScenes = new WeakSet<THREE.Scene>();
 
   constructor(scene: THREE.Scene, onAssetReady?: () => void) {
     this.axeSprite = new AxeSprite(onAssetReady);
@@ -81,12 +82,19 @@ export class PlayerEquipment {
     this.nockedArrow.add(shaft, this.arrowSprite);
     this.bow.add(this.nockedArrow);
     this.axe.visible = this.bow.visible = false;
+    this.attachToScene(scene);
+  }
+
+  public attachToScene(scene: THREE.Scene): void {
     scene.add(this.axe, this.bow);
-    const beforeRender = scene.onBeforeRender;
-    scene.onBeforeRender = (...args) => {
-      beforeRender.apply(scene, args);
-      this.prepare(args[2]);
-    };
+    if (!this.hookedScenes.has(scene)) {
+      this.hookedScenes.add(scene);
+      const beforeRender = scene.onBeforeRender;
+      scene.onBeforeRender = (...args) => {
+        beforeRender.apply(scene, args);
+        this.prepare(args[2]);
+      };
+    }
   }
 
   public prepare(camera: THREE.Camera): void {

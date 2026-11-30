@@ -28,6 +28,7 @@ import {
   type FaceDir,
   type TileCoord,
 } from './WorldGrid';
+import { NPC_HOUSE_LABELS } from './RoomCatalog';
 
 export interface GlowEntry {
   s: THREE.Sprite;
@@ -42,6 +43,10 @@ export interface WindowMatEntry {
 }
 
 export interface HouseRecord {
+  id: string;
+  kind: 'npc' | 'player';
+  label: string;
+  ownerToken?: string;
   door: TileCoord;
   i: number;
   j: number;
@@ -51,6 +56,13 @@ export interface HouseRecord {
 export interface StallRecord {
   spot: TileCoord;
   front: TileCoord;
+}
+
+export interface MakeHouseOptions {
+  roof?: string;
+  kind?: 'npc' | 'player';
+  label?: string;
+  ownerToken?: string;
 }
 
 export interface WorldBuildings {
@@ -71,7 +83,9 @@ export interface WorldBuildings {
   houseLights: THREE.PointLight[];
   doorTiles: TileCoord[];
   nearDoor: (i: number, j: number) => boolean;
-  makeHouse: (i: number, j: number, face: FaceDir, opt?: { roof?: string }) => HouseRecord;
+  makeHouse: (i: number, j: number, face: FaceDir, opt?: MakeHouseOptions) => HouseRecord;
+  findHouseAtDoor: (i: number, j: number) => HouseRecord | undefined;
+  findHouseById: (id: string) => HouseRecord | undefined;
 }
 
 const PLASTERS = ['#eadfc4', '#efe2b0', '#e9cfc0', '#dfe3d0', '#f1e7d6'];
@@ -167,7 +181,12 @@ export function buildBuildings(
   };
 
   const houses: HouseRecord[] = [];
-  const makeHouse = (i: number, j: number, face: FaceDir, opt: { roof?: string } = {}): HouseRecord => {
+  const makeHouse = (i: number, j: number, face: FaceDir, opt: MakeHouseOptions = {}): HouseRecord => {
+    const id = `house_${i}_${j}`;
+    const existing = houses.find((h) => h.id === id);
+    if (existing) return existing;
+    const kind = opt.kind ?? 'npc';
+    const label = opt.label ?? NPC_HOUSE_LABELS[id] ?? (kind === 'player' ? 'Player House' : 'Village Cottage');
     const pal = {
       plaster: pick(PLASTERS),
       beam: pick(BEAMS),
@@ -231,7 +250,19 @@ export function buildBuildings(
       houseLights.push(pl);
     }
     for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) grid.block(i + di, j + dj);
-    const h: HouseRecord = { door: [i + 2 * F.d[0], j + 2 * F.d[1]], i, j, g };
+    g.traverse((obj) => {
+      obj.userData.houseId = id;
+    });
+    const h: HouseRecord = {
+      id,
+      kind,
+      label,
+      ownerToken: opt.ownerToken,
+      door: [i + 2 * F.d[0], j + 2 * F.d[1]],
+      i,
+      j,
+      g,
+    };
     houses.push(h);
     return h;
   };
@@ -806,6 +837,9 @@ export function buildBuildings(
     ...stalls.map((s) => s.spot),
   ];
   const nearDoor = (i: number, j: number): boolean => doorTiles.some(([a, b]) => Math.abs(a - i) <= 1 && Math.abs(b - j) <= 1);
+  const findHouseAtDoor = (i: number, j: number): HouseRecord | undefined =>
+    houses.find((h) => h.door[0] === i && h.door[1] === j);
+  const findHouseById = (id: string): HouseRecord | undefined => houses.find((h) => h.id === id);
 
   return {
     houses,
@@ -826,5 +860,7 @@ export function buildBuildings(
     doorTiles,
     nearDoor,
     makeHouse,
+    findHouseAtDoor,
+    findHouseById,
   };
 }
