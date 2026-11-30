@@ -79,4 +79,59 @@ describe('MultiplayerServer cooperative integration', () => {
     c1.ws.close();
     c2.ws.close();
   });
+
+  it('syncs player room locations and broadcasts owner-validated room_update', async () => {
+    const port = 31992;
+    server = new MultiplayerServer({ port });
+
+    const c1 = await connectClient(port);
+    const w1 = await waitFor(c1.messages, (m) => m.type === 'welcome');
+    assert.equal(w1.player.location, 'village');
+
+    const c2 = await connectClient(port);
+    await waitFor(c2.messages, (m) => m.type === 'welcome');
+
+    // Client 1 builds a house with ownerToken
+    c1.ws.send(JSON.stringify({ type: 'blueprint_place', i: 28, j: 40, ownerToken: 'tok_c1' }));
+    await waitFor(c2.messages, (m) => m.type === 'blueprint_placed');
+    c1.ws.send(JSON.stringify({ type: 'wood_deposit', amount: 6 }));
+    const built = await waitFor(c2.messages, (m) => m.type === 'house_completed');
+    assert.equal(built.id, 'house_28_40');
+
+    // Client 1 enters the house room -> state_sync shows location
+    c1.ws.send(JSON.stringify({ type: 'set_location', location: 'room:house_28_40' }));
+    const syncInRoom = await waitFor(
+      c2.messages,
+      (m) => m.type === 'state_sync' && m.players.some((p: any) => p.id === w1.id && p.location === 'room:house_28_40')
+    );
+    assert.ok(syncInRoom);
+
+    // Client 2 cannot edit Client 1's room
+    c2.ws.send(
+      JSON.stringify({
+        type: 'room_update',
+        houseId: 'house_28_40',
+        ownerToken: 'tok_c2',
+        layout: built.room,
+      })
+    );
+    const rejected = await waitFor(c2.messages, (m) => m.type === 'action_rejected' && m.action === 'room_update');
+    assert.ok(rejected.message);
+
+    // Client 1 updates room -> Client 2 receives room_updated
+    const updatedLayout = { ...built.room, floorStyle: 'tavern' };
+    c1.ws.send(
+      JSON.stringify({
+        type: 'room_update',
+        houseId: 'house_28_40',
+        ownerToken: 'tok_c1',
+        layout: updatedLayout,
+      })
+    );
+    const broadcast = await waitFor(c2.messages, (m) => m.type === 'room_updated' && m.houseId === 'house_28_40');
+    assert.equal(broadcast.layout.floorStyle, 'tavern');
+
+    c1.ws.close();
+    c2.ws.close();
+  });
 });
