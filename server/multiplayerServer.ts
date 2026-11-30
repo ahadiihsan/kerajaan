@@ -20,6 +20,7 @@ export interface PlayerData {
   frame: number;
   crouch: number;
   swing: number;
+  location: string;
   lastUpdate: number;
 }
 
@@ -44,6 +45,8 @@ const PLAZA_SPAWN_TILES: Array<[number, number]> = [
 const wx = (i: number): number => i - 22 + 0.5;
 const wz = (j: number): number => j - 22 + 0.5;
 
+const LOCATION_RE = /^(village|room:house_\d+_\d+)$/;
+
 export class MultiplayerServer {
   public wss: WebSocketServer;
   private players: Map<string, PlayerData> = new Map();
@@ -53,7 +56,7 @@ export class MultiplayerServer {
   private readonly coop = new CoopWorldStore();
 
   constructor(serverOptions?: { noServer?: boolean; port?: number }) {
-    this.wss = new WebSocketServer({ ...(serverOptions || { noServer: true }), maxPayload: 8192 });
+    this.wss = new WebSocketServer({ ...(serverOptions || { noServer: true }), maxPayload: 262144 });
     this.setupListeners();
     this.startBroadcastLoop();
   }
@@ -78,6 +81,7 @@ export class MultiplayerServer {
         frame: 0,
         crouch: 0,
         swing: 0,
+        location: 'village',
         lastUpdate: Date.now(),
       };
 
@@ -142,7 +146,18 @@ export class MultiplayerServer {
         player.frame = Number.isFinite(msg.frame) ? Math.max(0, Math.min(TRAVELER_FRAME_COUNT - 1, Math.floor(msg.frame))) : 0;
         player.crouch = Number.isFinite(msg.crouch) ? Math.max(0, Math.min(1, msg.crouch)) : 0;
         player.swing = Number.isFinite(msg.swing) ? Math.max(-1, Math.min(1, msg.swing)) : 0;
+        if (typeof msg.location === 'string' && LOCATION_RE.test(msg.location)) {
+          player.location = msg.location;
+        }
         player.lastUpdate = Date.now();
+        break;
+      }
+
+      case 'set_location': {
+        if (typeof msg.location === 'string' && LOCATION_RE.test(msg.location)) {
+          player.location = msg.location;
+          player.lastUpdate = Date.now();
+        }
         break;
       }
 
@@ -213,7 +228,8 @@ export class MultiplayerServer {
       case 'blueprint_place': {
         const i = Number(msg.i);
         const j = Number(msg.j);
-        const res = this.coop.placeBlueprint(i, j);
+        const ownerToken = typeof msg.ownerToken === 'string' ? msg.ownerToken : undefined;
+        const res = this.coop.placeBlueprint(i, j, ownerToken, player.name);
         if (!res.ok) {
           ws.send(JSON.stringify({ type: 'action_rejected', action: 'blueprint_place', message: res.reason }));
           return;
@@ -245,13 +261,34 @@ export class MultiplayerServer {
         if (res.completedHouse) {
           this.broadcast({
             type: 'house_completed',
+            id: res.completedHouse.id,
             i: res.completedHouse.i,
             j: res.completedHouse.j,
             roof: res.completedHouse.roof,
+            ownerToken: res.completedHouse.ownerToken,
+            ownerName: res.completedHouse.ownerName,
+            room: res.room,
             playerId,
             playerName: player.name,
           });
         }
+        break;
+      }
+
+      case 'room_update': {
+        const houseId = String(msg.houseId || '');
+        const ownerToken = typeof msg.ownerToken === 'string' ? msg.ownerToken : undefined;
+        const res = this.coop.updateRoom(houseId, ownerToken, msg.layout);
+        if (!res.ok) {
+          ws.send(JSON.stringify({ type: 'action_rejected', action: 'room_update', message: res.reason }));
+          return;
+        }
+        this.broadcast({
+          type: 'room_updated',
+          houseId,
+          layout: res.layout,
+          playerId,
+        });
         break;
       }
     }

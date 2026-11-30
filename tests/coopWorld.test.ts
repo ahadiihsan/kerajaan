@@ -46,7 +46,7 @@ describe('CoopWorldStore', () => {
     if (depB.ok) {
       assert.equal(depB.accepted, HOUSE_WOOD_COST - 3);
       assert.equal(depB.stored, HOUSE_WOOD_COST);
-      assert.deepEqual(depB.completedHouse, { i: 30, j: 40, roof: 'thatch' });
+      assert.deepEqual(depB.completedHouse, { id: 'house_30_40', i: 30, j: 40, roof: 'thatch' });
     }
 
     const snap = store.getSnapshot();
@@ -63,5 +63,54 @@ describe('CoopWorldStore', () => {
     assert.equal(store.hitTree(0, 72, 10).ok, false);
     assert.equal(store.placeBlueprint(0, 10).ok, false);
     assert.equal(store.placeBlueprint(10, 70).ok, false);
+  });
+
+  it('creates an owned player room on completion and validates room updates', () => {
+    const store = new CoopWorldStore();
+    assert.equal(store.placeBlueprint(30, 40, 'tok_owner', 'Rowan').ok, true);
+    const done = store.depositWood(HOUSE_WOOD_COST);
+    assert.equal(done.ok, true);
+    const snap = store.getSnapshot();
+    const room = snap.rooms['house_30_40'];
+    assert.ok(room);
+    assert.equal(room.ownerToken, 'tok_owner');
+
+    const wrongOwner = store.updateRoom('house_30_40', 'tok_other', {
+      ...room,
+      floorStyle: 'brick',
+    });
+    assert.equal(wrongOwner.ok, false);
+
+    const doorBlocked = store.updateRoom('house_30_40', 'tok_owner', {
+      ...room,
+      items: [{ uid: 'bad', catalogId: 'chair', i: 4, j: 7, rot: 0, surface: 'floor' }],
+    });
+    assert.equal(doorBlocked.ok, false);
+
+    const badSprite = store.updateRoom('house_30_40', 'tok_owner', {
+      ...room,
+      customSprites: {
+        s1: { id: 's1', name: 'Bad', dataUrl: 'data:image/svg+xml;base64,AAAA', placement: 'floor_solid', scale: 1 },
+      },
+      items: [{ uid: 'c1', catalogId: 'custom:s1', i: 2, j: 2, rot: 0, surface: 'floor' }],
+    });
+    assert.equal(badSprite.ok, false);
+
+    const validUpdate = store.updateRoom('house_30_40', 'tok_owner', {
+      ...room,
+      floorStyle: 'brick',
+      customSprites: {
+        s1: { id: 's1', name: 'Desk Mascot', dataUrl: 'data:image/png;base64,AAAA', placement: 'tabletop', scale: 1 },
+      },
+      items: [
+        { uid: 't1', catalogId: 'table', i: 2, j: 2, rot: 0, surface: 'floor' },
+        { uid: 'c1', catalogId: 'custom:s1', i: 2, j: 2, rot: 0, surface: 'tabletop' },
+      ],
+    });
+    assert.equal(validUpdate.ok, true);
+    if (validUpdate.ok) {
+      assert.equal(validUpdate.layout.floorStyle, 'brick');
+      assert.equal(validUpdate.layout.items.length, 2);
+    }
   });
 });
