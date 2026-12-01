@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { PlayerData } from '../../server/multiplayerServer';
-import { characterSprite } from '../entities/Sprites';
+import { characterSprite, DEFAULT_TRAVELER_PALETTE } from '../entities/Sprites';
 import { TRAVELER_FRAME_COUNT } from '../entities/TravelerFrames';
 import type { NavigationGrid } from '../world/NavigationGrid';
 
@@ -42,13 +42,9 @@ export class RemoteTraveler {
       scene,
       {
         role: 'Traveler',
-        skin: data.look.skin,
-        hair: data.look.hair,
-        shirt: data.look.shirt,
-        pants: data.look.pants,
+        ...DEFAULT_TRAVELER_PALETTE,
         shoes: '#2a1d14',
         hat: 'brim',
-        hatCol: data.look.hatCol,
         pack: true,
       },
       TRAVELER_FRAME_COUNT

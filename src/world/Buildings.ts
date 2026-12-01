@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { pick, R, V3 } from '../utils/math';
+import { clamp, pick, R, V3 } from '../utils/math';
 import {
   gableTex,
   mosqueWall,
@@ -47,6 +47,8 @@ export interface HouseRecord {
   kind: 'npc' | 'player';
   label: string;
   ownerToken?: string;
+  shared?: boolean;
+  canManage?: boolean;
   door: TileCoord;
   i: number;
   j: number;
@@ -59,10 +61,18 @@ export interface StallRecord {
 }
 
 export interface MakeHouseOptions {
+  id?: string;
   roof?: string;
   kind?: 'npc' | 'player';
   label?: string;
   ownerToken?: string;
+}
+
+export interface HouseConstruction {
+  house: HouseRecord;
+  setProgress: (progress: number) => void;
+  finish: (blockedTiles?: number[]) => void;
+  discard: () => void;
 }
 
 export interface WorldBuildings {
@@ -81,9 +91,11 @@ export interface WorldBuildings {
   lightSources: THREE.Vector3[];
   chimneys: THREE.Vector3[];
   houseLights: THREE.PointLight[];
-  doorTiles: TileCoord[];
   nearDoor: (i: number, j: number) => boolean;
   makeHouse: (i: number, j: number, face: FaceDir, opt?: MakeHouseOptions) => HouseRecord;
+  prepareHouse: (i: number, j: number, face: FaceDir, opt: MakeHouseOptions) => HouseConstruction;
+  moveHouse: (house: HouseRecord, i: number, j: number) => void;
+  removeHouse: (house: HouseRecord) => void;
   findHouseAtDoor: (i: number, j: number) => HouseRecord | undefined;
   findHouseById: (id: string) => HouseRecord | undefined;
 }
@@ -130,7 +142,9 @@ export function buildBuildings(
     return g;
   };
 
-  const roofGeo = (w: number, d: number, wallH: number, roofH: number, ov: number): THREE.BufferGeometry => {
+  const roofGeo = (
+    w: number, d: number, wallH: number, roofH: number, ov: number, sections = 1
+  ): THREE.BufferGeometry => {
     const X = w / 2 + ov;
     const Zt = d / 2 + ov;
     const slope = roofH / (d / 2);
@@ -152,8 +166,14 @@ export function buildBuildings(
       p.push(...A, ...B, ...C, ...A, ...C, ...D);
       u.push(...ua, ...ub, ...uc, ...ua, ...uc, ...ud);
     };
-    q([-X, ey, Zt], [X, ey, Zt], [X, ry, 0], [-X, ry, 0], [-X / 2, 0], [X / 2, 0], [X / 2, L / 2], [-X / 2, L / 2]);
-    q([X, ey, -Zt], [-X, ey, -Zt], [-X, ry, 0], [X, ry, 0], [X / 2, 0], [-X / 2, 0], [-X / 2, L / 2], [X / 2, L / 2]);
+    for (let section = 0; section < sections; section++) {
+      const left = -X + 2 * X * section / sections;
+      const right = -X + 2 * X * (section + 1) / sections;
+      q([left, ey, Zt], [right, ey, Zt], [right, ry, 0], [left, ry, 0],
+        [left / 2, 0], [right / 2, 0], [right / 2, L / 2], [left / 2, L / 2]);
+      q([right, ey, -Zt], [left, ey, -Zt], [left, ry, 0], [right, ry, 0],
+        [right / 2, 0], [left / 2, 0], [left / 2, L / 2], [right / 2, L / 2]);
+    }
     const hw = w / 2;
     const hd = d / 2;
     p.push(hw, wallH, hd, hw, wallH, -hd, hw, ry, 0);
@@ -163,28 +183,85 @@ export function buildBuildings(
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(u, 2));
-    g.addGroup(0, 12, 0);
-    g.addGroup(12, 6, 1);
+    g.addGroup(0, sections * 12, 0);
+    g.addGroup(sections * 12, 6, 1);
     g.computeVertexNormals();
     return g;
   };
 
-  const winMat = (t: WallTextureSet | GableTextureSet): THREE.MeshLambertMaterial => {
+  const winMat = (t: WallTextureSet | GableTextureSet, entries = windowMats): THREE.MeshLambertMaterial => {
     const m = new THREE.MeshLambertMaterial({
       map: t.map,
       emissiveMap: t.emi,
       emissive: 0xffa64d,
       emissiveIntensity: 0,
     });
-    windowMats.push({ m, phase: R(0, 6.28) });
+    entries.push({ m, phase: R(0, 6.28) });
     return m;
   };
 
+  const makeHouseFrame = (w: number, d: number, wallH: number, roofH: number) => {
+    const group = new THREE.Group();
+    const geometry = new THREE.BoxGeometry(1, 1, 1);
+    const beam = (from: THREE.Vector3, to: THREE.Vector3, thickness = 0.13): void => {
+      const mesh = shadowed(new THREE.Mesh(geometry, MAT.wood));
+      mesh.position.copy(from).lerp(to, 0.5);
+      mesh.scale.set(thickness, from.distanceTo(to), thickness);
+      mesh.quaternion.setFromUnitVectors(new V3(0, 1, 0), to.clone().sub(from).normalize());
+      group.add(mesh);
+    };
+    const x = w / 2 - 0.09;
+    const z = d / 2 - 0.09;
+    const corners = [new V3(-x, 0, -z), new V3(x, 0, -z), new V3(x, 0, z), new V3(-x, 0, z)];
+    const sill = corners.map((v) => new V3(v.x, 0.1, v.z));
+    const plate = corners.map((v) => new V3(v.x, wallH - 0.07, v.z));
+    const jambX = 0.44;
+    beam(sill[0], sill[1], 0.18);
+    beam(sill[1], sill[2], 0.18);
+    beam(sill[2], new V3(jambX, 0.1, z), 0.18);
+    beam(new V3(-jambX, 0.1, z), sill[3], 0.18);
+    beam(sill[3], sill[0], 0.18);
+
+    sill.forEach((base, n) => beam(base, plate[n]));
+    for (const doorX of [-jambX, jambX]) {
+      beam(new V3(doorX, 0, z), new V3(doorX, wallH - 0.07, z));
+    }
+    beam(new V3(-jambX, 1.55, z), new V3(jambX, 1.55, z));
+    plate.forEach((top, n) => beam(top, plate[(n + 1) % plate.length]));
+    for (const side of [-x, x]) {
+      beam(new V3(side, 0.2, -z), new V3(side, wallH - 0.07, z), 0.09);
+    }
+    const ridgeY = wallH + roofH - 0.12;
+    for (const bent of [-x, x, 0]) {
+      const peak = new V3(bent, ridgeY, 0);
+      beam(new V3(bent, wallH - 0.07, -z), new V3(bent, wallH - 0.07, z), 0.1);
+      beam(new V3(bent, wallH - 0.07, -z), peak, 0.1);
+      beam(new V3(bent, wallH - 0.07, z), peak, 0.1);
+    }
+    beam(new V3(-x, ridgeY, 0), new V3(x, ridgeY, 0));
+    return { group, geometry };
+  };
+
   const houses: HouseRecord[] = [];
-  const makeHouse = (i: number, j: number, face: FaceDir, opt: MakeHouseOptions = {}): HouseRecord => {
-    const id = `house_${i}_${j}`;
-    const existing = houses.find((h) => h.id === id);
-    if (existing) return existing;
+  const houseActions = new Map<HouseRecord, { move: (i: number, j: number) => void; remove: () => void }>();
+  const extraDoors: TileCoord[] = [];
+  const removeEntry = <T,>(entries: T[], entry: T): void => {
+    const index = entries.indexOf(entry);
+    if (index >= 0) entries.splice(index, 1);
+  };
+  const occupy = (i: number, j: number): number[] => {
+    const occupied: number[] = [];
+    for (let z = j - 1; z <= j + 1; z++) {
+      for (let x = i - 1; x <= i + 1; x++) {
+        const k = idx(x, z);
+        if (!grid.BLOCK[k]) occupied.push(k);
+        grid.block(x, z);
+      }
+    }
+    return occupied;
+  };
+  const prepareHouse = (i: number, j: number, face: FaceDir, opt: MakeHouseOptions): HouseConstruction => {
+    const id = opt.id ?? `house_${i}_${j}`;
     const kind = opt.kind ?? 'npc';
     const label = opt.label ?? NPC_HOUSE_LABELS[id] ?? (kind === 'player' ? 'Player House' : 'Village Cottage');
     const pal = {
@@ -200,32 +277,39 @@ export function buildBuildings(
     const g = new THREE.Group();
     g.position.set(wx(i), grid.H[idx(i, j)] * TH, wz(j));
     g.rotation.y = F.r;
-    scene.add(g);
     const fT = timberWall(w, wallH, 'front', pal);
     const bT = timberWall(w, wallH, 'back', pal);
     const s1 = timberWall(d, wallH, 'side', pal);
     const s2 = timberWall(d, wallH, 'side', pal);
+    const houseWindowMats: WindowMatEntry[] = [];
     const plain = new THREE.MeshLambertMaterial({ color: pal.plaster });
     const walls = shadowed(
       new THREE.Mesh(new THREE.BoxGeometry(w, wallH, d), [
-        winMat(s1),
-        winMat(s2),
+        winMat(s1, houseWindowMats),
+        winMat(s2, houseWindowMats),
         plain,
         plain,
-        winMat(fT),
-        winMat(bT),
+        winMat(fT, houseWindowMats),
+        winMat(bT, houseWindowMats),
       ])
     );
     walls.position.y = wallH / 2;
     g.add(walls);
     const gT = gableTex(d, roofH, pal);
-    g.add(shadowed(new THREE.Mesh(roofGeo(w, d, wallH, roofH, 0.22), [roofMat(opt.roof || pick(ROOFS)), winMat(gT)])));
+    const roofSections = kind === 'player' ? 12 : 1;
+    const roof = shadowed(new THREE.Mesh(
+      roofGeo(w, d, wallH, roofH, 0.22, roofSections),
+      [roofMat(opt.roof || pick(ROOFS)), winMat(gT, houseWindowMats)]
+    ));
+    g.add(roof);
     const chimneyH = 0.7 * roofH + 0.5;
     const chimneyRoll = R(0, 1) < 0.8;
-    if (chimneyRoll) {
-      const ch = shadowed(new THREE.Mesh(new THREE.BoxGeometry(0.42, chimneyH, 0.42), MAT.stone));
-      ch.position.set(w * 0.28, wallH + 0.3 * roofH + chimneyH / 2, -d * 0.2);
-      g.add(ch);
+    const chimney = chimneyRoll
+      ? shadowed(new THREE.Mesh(new THREE.BoxGeometry(0.42, chimneyH, 0.42), MAT.stone))
+      : null;
+    if (chimney) {
+      chimney.position.set(w * 0.28, wallH + 0.3 * roofH + chimneyH / 2, -d * 0.2);
+      g.add(chimney);
     }
     const lan = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.22, 0.16), MAT.lantern);
     lan.position.set(0.62, 1.25, d / 2 + 0.14);
@@ -233,26 +317,6 @@ export function buildBuildings(
     const barrel = shadowed(new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.5, 8), MAT.wood));
     barrel.position.set(-1.05, 0.25, d / 2 + 0.35);
     g.add(barrel);
-    g.updateMatrixWorld(true);
-    const W = (x: number, y: number, z: number) => g.localToWorld(new V3(x, y, z));
-    fT.wins.forEach(([u, v]) => glowSprite(W(-w / 2 + u * w, v * wallH, d / 2 + 0.08), 0xffb060, 1.1, 0.75, 'win'));
-    bT.wins.forEach(([u, v]) => glowSprite(W(w / 2 - u * w, v * wallH, -d / 2 - 0.08), 0xffb060, 1.1, 0.75, 'win'));
-    s1.wins.forEach(([u, v]) => glowSprite(W(w / 2 + 0.08, v * wallH, d / 2 - u * d), 0xffb060, 1.1, 0.75, 'win'));
-    s2.wins.forEach(([u, v]) => glowSprite(W(-w / 2 - 0.08, v * wallH, -d / 2 + u * d), 0xffb060, 1.1, 0.75, 'win'));
-    const lp = W(0.62, 1.25, d / 2 + 0.2);
-    glowSprite(lp, 0xffa040, 1.9, 1, 'lamp');
-    lightSources.push(lp);
-    if (chimneyRoll) chimneys.push(W(w * 0.28, wallH + roofH + 0.55, -d * 0.2));
-    if (houseLights.length < 6) {
-      const pl = new THREE.PointLight(0xffa24a, 0, 9, 2);
-      pl.position.copy(W(0, 1.6, d / 2 + 1.1));
-      scene.add(pl);
-      houseLights.push(pl);
-    }
-    for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) grid.block(i + di, j + dj);
-    g.traverse((obj) => {
-      obj.userData.houseId = id;
-    });
     const h: HouseRecord = {
       id,
       kind,
@@ -263,8 +327,139 @@ export function buildBuildings(
       j,
       g,
     };
-    houses.push(h);
-    return h;
+    const wallRevealOrder = [5, 1, 0, 4, 2, 3];
+    const wallGroupCounts = walls.geometry.groups.map(({ count }) => count);
+    let frame: ReturnType<typeof makeHouseFrame> | undefined;
+    const removeFrame = (): void => {
+      if (!frame) return;
+      frame.group.removeFromParent();
+      frame.geometry.dispose();
+      frame = undefined;
+    };
+    const setProgress = (progress: number): void => {
+      g.visible = progress > 0;
+      const roofStart = 0.7;
+      const roofDone = 0.95;
+
+      if (progress < roofDone) {
+        if (!frame) {
+          frame = makeHouseFrame(w, d, wallH, roofH);
+          g.add(frame.group);
+        }
+        const timberCount = Math.ceil(clamp(progress / 0.38, 0, 1) * frame.group.children.length);
+        frame.group.children.forEach((mesh, index) => { mesh.visible = index < timberCount; });
+      } else {
+        removeFrame();
+      }
+
+      const sideCount = Math.floor(clamp((progress - 0.4) / (roofStart - 0.4), 0, 1) * 4);
+      wallRevealOrder.forEach((faceIndex, order) => {
+        const visible = order < sideCount || (order >= 4 && sideCount === 4);
+        walls.geometry.groups[faceIndex].count = visible ? wallGroupCounts[faceIndex] : 0;
+      });
+      walls.visible = sideCount > 0;
+
+      const covered = Math.ceil(clamp((progress - roofStart) / (roofDone - roofStart), 0, 1) * roofSections);
+      roof.visible = covered > 0;
+      roof.geometry.setDrawRange(0, covered * 12 + (progress >= roofDone ? 6 : 0));
+      if (chimney) chimney.visible = progress >= 0.97;
+      lan.visible = barrel.visible = progress >= 0.99;
+    };
+
+    const discard = (): void => {
+      removeFrame();
+      g.removeFromParent();
+      for (const mesh of [walls, roof, lan, barrel, chimney]) mesh?.geometry.dispose();
+      for (const { m } of houseWindowMats) {
+        m.map?.dispose();
+        m.emissiveMap?.dispose();
+        m.dispose();
+      }
+      plain.dispose();
+    };
+    return {
+      house: h,
+      setProgress,
+      discard,
+      finish: (blockedTiles) => {
+        const glowStart = glows.length;
+        const lightStart = houseLights.length;
+        windowMats.push(...houseWindowMats);
+        setProgress(1);
+        scene.add(g);
+        g.updateMatrixWorld(true);
+        const W = (x: number, y: number, z: number) => g.localToWorld(new V3(x, y, z));
+        fT.wins.forEach(([u, v]) => glowSprite(W(-w / 2 + u * w, v * wallH, d / 2 + 0.08), 0xffb060, 1.1, 0.75, 'win'));
+        bT.wins.forEach(([u, v]) => glowSprite(W(w / 2 - u * w, v * wallH, -d / 2 - 0.08), 0xffb060, 1.1, 0.75, 'win'));
+        s1.wins.forEach(([u, v]) => glowSprite(W(w / 2 + 0.08, v * wallH, d / 2 - u * d), 0xffb060, 1.1, 0.75, 'win'));
+        s2.wins.forEach(([u, v]) => glowSprite(W(-w / 2 - 0.08, v * wallH, -d / 2 + u * d), 0xffb060, 1.1, 0.75, 'win'));
+        const lp = W(0.62, 1.25, d / 2 + 0.2);
+        glowSprite(lp, 0xffa040, 1.9, 1, 'lamp');
+        lightSources.push(lp);
+        const smoke = chimneyRoll ? W(w * 0.28, wallH + roofH + 0.55, -d * 0.2) : undefined;
+        if (smoke) chimneys.push(smoke);
+        if (houseLights.length < 6) {
+          const pl = new THREE.PointLight(0xffa24a, 0, 9, 2);
+          pl.position.copy(W(0, 1.6, d / 2 + 1.1));
+          scene.add(pl);
+          houseLights.push(pl);
+        }
+        let occupied = blockedTiles ?? occupy(i, j);
+        const houseGlows = glows.slice(glowStart);
+        const houseLight = houseLights[lightStart];
+        const releaseFootprint = (): void => {
+          for (const k of occupied) grid.BLOCK[k] = 0;
+        };
+        if (kind === 'player') houseActions.set(h, {
+          move: (nextI, nextJ) => {
+            releaseFootprint();
+            occupied = occupy(nextI, nextJ);
+            const next = new V3(wx(nextI), grid.H[idx(nextI, nextJ)] * TH, wz(nextJ));
+            const delta = next.clone().sub(g.position);
+            g.position.copy(next);
+            lp.add(delta);
+            smoke?.add(delta);
+            houseLight?.position.add(delta);
+            for (const glow of houseGlows) glow.s.position.add(delta);
+            h.i = nextI;
+            h.j = nextJ;
+            h.door[0] = nextI + 2 * F.d[0];
+            h.door[1] = nextJ + 2 * F.d[1];
+          },
+          remove: () => {
+            releaseFootprint();
+            for (const glow of houseGlows) {
+              removeEntry(glows, glow);
+              glow.s.removeFromParent();
+              glow.s.material.dispose();
+            }
+            for (const entry of houseWindowMats) removeEntry(windowMats, entry);
+            if (houseLight) {
+              removeEntry(houseLights, houseLight);
+              houseLight.removeFromParent();
+              houseLight.dispose();
+            }
+            if (smoke) removeEntry(chimneys, smoke);
+            removeEntry(lightSources, lp);
+            removeEntry(houses, h);
+            houseActions.delete(h);
+            discard();
+          },
+        });
+        g.traverse((obj) => {
+          obj.userData.houseId = h.id;
+        });
+        houses.push(h);
+      },
+    };
+  };
+
+  const makeHouse = (i: number, j: number, face: FaceDir, opt: MakeHouseOptions = {}): HouseRecord => {
+    const existing = houses.find((house) => house.id === (opt.id ?? `house_${i}_${j}`));
+    if (existing) return existing;
+    const construction = prepareHouse(i, j, face, opt);
+    construction.finish();
+    return construction.house;
   };
 
   HOUSES.forEach(([i, j, f], n) => makeHouse(i, j, f, n === 8 ? { roof: 'thatch' } : {}));
@@ -828,15 +1023,17 @@ export function buildBuildings(
     festGroup.add(g.s);
   });
 
-  const doorTiles: TileCoord[] = [
-    ...houses.map((h) => h.door),
+  extraDoors.push(
     chapel.door,
     mosque.door,
     mill.door,
     forge.spot,
     ...stalls.map((s) => s.spot),
-  ];
-  const nearDoor = (i: number, j: number): boolean => doorTiles.some(([a, b]) => Math.abs(a - i) <= 1 && Math.abs(b - j) <= 1);
+  );
+  const closeToDoor = ([a, b]: TileCoord, i: number, j: number): boolean =>
+    Math.abs(a - i) <= 1 && Math.abs(b - j) <= 1;
+  const nearDoor = (i: number, j: number): boolean =>
+    houses.some((house) => closeToDoor(house.door, i, j)) || extraDoors.some((door) => closeToDoor(door, i, j));
   const findHouseAtDoor = (i: number, j: number): HouseRecord | undefined =>
     houses.find((h) => h.door[0] === i && h.door[1] === j);
   const findHouseById = (id: string): HouseRecord | undefined => houses.find((h) => h.id === id);
@@ -857,9 +1054,11 @@ export function buildBuildings(
     lightSources,
     chimneys,
     houseLights,
-    doorTiles,
     nearDoor,
     makeHouse,
+    prepareHouse,
+    moveHouse: (house, i, j) => houseActions.get(house)?.move(i, j),
+    removeHouse: (house) => houseActions.get(house)?.remove(),
     findHouseAtDoor,
     findHouseById,
   };

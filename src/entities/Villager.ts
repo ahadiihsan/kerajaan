@@ -28,20 +28,20 @@ interface RoleTemplate {
 }
 
 const ROLE: Record<Exclude<CharacterRole, 'Traveler'>, RoleTemplate> = {
-  Guard: { cls: 'Town Guard', hp: [95, 130], st: [[14, 18], [11, 15], [7, 11], [8, 12]], lv: [6, 14], gold: [20, 60], inv: [['⚔️', 'Steel Longsword', 1], ['🛡️', 'Kite Shield', 1], ['🍞', 'Trail Rations', 3], ['🗝️', 'Gate Key', 1]] },
-  Blacksmith: { cls: 'Master Blacksmith', hp: [85, 110], st: [[15, 19], [9, 12], [10, 13], [8, 11]], lv: [8, 15], gold: [60, 140], inv: [['🔨', 'Smithing Hammer', 1], ['⛓️', 'Iron Ingots', 6], ['🗡️', 'Blade (0% forged)', 1], ['🪨', 'Coal Lumps', 12]] },
-  Merchant: { cls: 'Travelling Merchant', hp: [50, 70], st: [[8, 11], [10, 13], [13, 17], [15, 19]], lv: [4, 11], gold: [150, 400], inv: [['🍎', 'Crisp Apples', 12], ['🧵', 'Silk Bolt', 2], ['🧪', 'Healing Potion', 4], ['💎', 'Moonstone', 1]] },
-  Farmer: { cls: 'Wheat Farmer', hp: [60, 85], st: [[12, 15], [10, 13], [8, 11], [9, 12]], lv: [2, 8], gold: [10, 40], inv: [['🌾', 'Wheat Sheaves', 8], ['🥕', 'Carrots', 6], ['🪣', 'Milk Pail', 1]] },
+  Guard: { cls: 'Town Guard', hp: [95, 130], st: [[14, 18], [11, 15], [7, 11], [8, 12]], lv: [6, 14], gold: [20, 60], inv: [['swords', 'Steel Longsword', 1], ['shield', 'Kite Shield', 1], ['food', 'Trail Rations', 3], ['tool', 'Gate Key', 1]] },
+  Blacksmith: { cls: 'Master Blacksmith', hp: [85, 110], st: [[15, 19], [9, 12], [10, 13], [8, 11]], lv: [8, 15], gold: [60, 140], inv: [['tool', 'Smithing Hammer', 1], ['tool', 'Iron Ingots', 6], ['blade', 'Blade (0% forged)', 1], ['gem', 'Coal Lumps', 12]] },
+  Merchant: { cls: 'Travelling Merchant', hp: [50, 70], st: [[8, 11], [10, 13], [13, 17], [15, 19]], lv: [4, 11], gold: [150, 400], inv: [['food', 'Crisp Apples', 12], ['bag', 'Silk Bolt', 2], ['potion', 'Healing Potion', 4], ['gem', 'Moonstone', 1]] },
+  Farmer: { cls: 'Wheat Farmer', hp: [60, 85], st: [[12, 15], [10, 13], [8, 11], [9, 12]], lv: [2, 8], gold: [10, 40], inv: [['food', 'Wheat Sheaves', 8], ['food', 'Carrots', 6], ['tool', 'Milk Pail', 1]] },
   Townsfolk: { cls: 'Townsfolk', hp: [45, 65], st: [[8, 12], [9, 13], [9, 13], [10, 14]], lv: [1, 6], gold: [5, 50], inv: [] },
-  Bard: { cls: 'Wandering Bard', hp: [50, 65], st: [[8, 10], [13, 16], [12, 15], [16, 20]], lv: [5, 12], gold: [8, 30], inv: [['🪕', 'Old Lute', 1], ['📜', 'Song Sheets', 7], ['🍺', 'Mug of Ale', 1]] },
-  Child: { cls: 'Village Child', hp: [28, 40], st: [[5, 8], [12, 16], [8, 12], [12, 16]], lv: [1, 2], gold: [0, 6], inv: [['🪀', 'Wooden Toy', 1], ['🍬', 'Honey Sweets', 3], ['🐸', 'Pet Frog', 1]] },
-  Priest: { cls: 'Chapel Priest', hp: [55, 75], st: [[7, 10], [8, 11], [15, 19], [13, 17]], lv: [7, 13], gold: [20, 70], inv: [['📖', 'Holy Tome', 1], ['🕯️', 'Blessed Candles', 6], ['🔔', 'Hand Bell', 1]] },
-  Imam: { cls: 'Mosque Imam', hp: [55, 75], st: [[7, 10], [9, 12], [15, 19], [14, 18]], lv: [7, 13], gold: [20, 70], inv: [['📜', 'Calligraphy Scroll', 1], ['📿', 'Prayer Beads', 1], ['🏮', 'Brass Lantern', 1]] },
+  Bard: { cls: 'Wandering Bard', hp: [50, 65], st: [[8, 10], [13, 16], [12, 15], [16, 20]], lv: [5, 12], gold: [8, 30], inv: [['music', 'Old Lute', 1], ['scroll', 'Song Sheets', 7], ['potion', 'Mug of Ale', 1]] },
+  Child: { cls: 'Village Child', hp: [28, 40], st: [[5, 8], [12, 16], [8, 12], [12, 16]], lv: [1, 2], gold: [0, 6], inv: [['gem', 'Wooden Toy', 1], ['food', 'Honey Sweets', 3], ['gem', 'Pet Frog', 1]] },
+  Priest: { cls: 'Chapel Priest', hp: [55, 75], st: [[7, 10], [8, 11], [15, 19], [13, 17]], lv: [7, 13], gold: [20, 70], inv: [['scroll', 'Holy Tome', 1], ['potion', 'Blessed Candles', 6], ['music', 'Hand Bell', 1]] },
+  Imam: { cls: 'Mosque Imam', hp: [55, 75], st: [[7, 10], [9, 12], [15, 19], [14, 18]], lv: [7, 13], gold: [20, 70], inv: [['scroll', 'Calligraphy Scroll', 1], ['gem', 'Prayer Beads', 1], ['potion', 'Brass Lantern', 1]] },
 };
 
 const TOWN_ITEMS: InvItemTuple[] = [
-  ['🧺', 'Wicker Basket', 1], ['🍞', 'Fresh Bread', 2], ['🧶', 'Wool Yarn', 3], ['🕯️', 'Candle', 2],
-  ['🌼', 'Wildflowers', 5], ['📜', 'Love Letter', 1], ['🧀', 'Wheel of Cheese', 1], ['🪡', 'Sewing Kit', 1],
+  ['bag', 'Wicker Basket', 1], ['food', 'Fresh Bread', 2], ['bag', 'Wool Yarn', 3], ['potion', 'Candle', 2],
+  ['gem', 'Wildflowers', 5], ['scroll', 'Love Letter', 1], ['food', 'Wheel of Cheese', 1], ['tool', 'Sewing Kit', 1],
 ];
 
 const POIS: Array<[TileCoord, string]> = [
@@ -162,7 +162,7 @@ export class Villager {
     return [ti(this.x), tj(this.z)];
   }
 
-  public invAdd(name: string, d: number, icon = '📦'): void {
+  public invAdd(name: string, d: number, icon = 'bag'): void {
     const it = this.inv.find((i) => i.name === name);
     if (it) it.qty = Math.max(0, it.qty + d);
     else if (d > 0) this.inv.push({ icon, name, qty: d });
@@ -353,7 +353,7 @@ export class Villager {
             this.timer = R(3, 7);
             if (act.includes('market') || act.includes('Haggling')) {
               this.gold = Math.max(0, this.gold - RI(1, 4));
-              this.invAdd('Market Goods', 1, '🛍️');
+              this.invAdd('Market Goods', 1, 'bag');
             }
           })
         ) {
@@ -475,11 +475,11 @@ export class Villager {
             }
             audio.clang(this.x, this.z);
             this.forge = Math.min(100, this.forge + RI(2, 5));
-            const b = this.inv.find((i) => i.icon === '🗡️');
+            const b = this.inv.find((i) => i.icon === 'blade');
             if (b) b.name = `Blade (${this.forge}% forged)`;
             if (this.forge >= 100) {
               this.forge = 0;
-              this.invAdd('Steel Sword', 1, '⚔️');
+              this.invAdd('Steel Sword', 1, 'swords');
               this.invAdd('Iron Ingots', -1);
               this.xp += 25;
             }

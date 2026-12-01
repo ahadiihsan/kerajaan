@@ -1,21 +1,26 @@
 {
-  "name": "medieval-village-threejs",
+  "name": "kerajaan",
   "private": true,
   "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "server": "tsx server/standalone.ts",
-    "generate:atlas": "python3 scripts/generate_character_atlas.py",
+    "migrate": "tsx server/migrate.ts",
+    "migrate:down": "tsx server/migrate.ts down",
     "build": "tsc && vite build",
+    "test": "tsx --test tests/*.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {
     "firebase": "^13.4.0",
+    "node-pg-migrate": "^9.0.0",
+    "pg": "^8.23.1",
     "three": "^0.174.0",
     "ws": "^8.23.0"
   },
   "devDependencies": {
+    "@types/pg": "^8.23.1",
     "@types/three": "^0.174.0",
     "@types/ws": "^8.18.2",
     "tsx": "^4.23.15",

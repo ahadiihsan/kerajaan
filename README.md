@@ -55,6 +55,11 @@ An authentic 2.5D HD-2D recreation of **Ragnarok Online 1's Capital City Pronter
 
 ## 🚀 Getting Started
 
+### Prerequisites
+
+- **Node.js 22+**
+- **PostgreSQL** (14+) for accounts. Guests can play without it.
+
 ### Local Development
 
 1. **Clone the repository:**
@@ -68,15 +73,57 @@ An authentic 2.5D HD-2D recreation of **Ragnarok Online 1's Capital City Pronter
    npm install
    ```
 
-3. **Start the development server:**
+3. **Configure Postgres:**
+   ```bash
+   cp .env.example .env
+   # edit DATABASE_URL and AUTH_SECRET
+   createdb kerajaan
+   ```
+   The schema (`accounts`, `sessions`) is created automatically on server boot.
+   If Postgres is unreachable the game still runs in guest-only mode.
+
+4. **Start the development server:**
    ```bash
    npm run dev
    ```
-   Open [http://localhost:3000](http://localhost:3000) in your browser.
+   Open [http://localhost:3000](http://localhost:3000) in your browser. The Vite
+   dev server also hosts the auth API (`/api/auth`) and multiplayer WebSocket (`/ws`).
 
 ### Production Build & Deployment
 
 ```bash
 npm run build
+npm run server   # standalone game + auth server on PORT (default 3030)
 firebase deploy --only hosting
 ```
+
+---
+
+## 🔐 Accounts & Guests
+
+Players choose how to enter before the world loads:
+
+- **Guest** — play immediately with a generated name like `Traveler 4729`.
+- **Register** — choose a username and password. Your username is your initial player name. Passwords are hashed with `scrypt`.
+- **Sign in** — resume your account and saved player name.
+
+Email is intentionally out of scope for now; accounts are identified by username
+only. Sessions are stored server-side and passed to the game over the WebSocket
+`?token=` query parameter, so the traveler you see in-world is the one you signed
+in as.
+
+
+### Admin role
+
+Guests and registered accounts start as Players. To grant Admin access to an
+existing account, run this SQL against the game's PostgreSQL database after the
+account-role migration, using the account's username.
+
+```sql
+UPDATE accounts SET role = 'admin' WHERE username = 'your_username';
+```
+
+Reconnect to the game to see the Admin role. An Admin can select **Speed up
+(2×)** once per shared construction after all wood has been delivered. To
+revoke access, set the account's role back to `player`. The server checks the
+current role and session when it receives a speed-up request.

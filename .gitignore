@@ -4,3 +4,9 @@ dist
 *.log
 .firebase
 firebase-debug.log*
+.env
+.env.local
+.env.*.local
+
+/Body_A/
+/assets-raw/

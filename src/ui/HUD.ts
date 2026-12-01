@@ -6,6 +6,7 @@ import { fmtTime, phaseName, PRESETS, weatherName, world } from '../core/WorldSt
 import { idx, inGrid, N, ORIGIN, PCW, T, ti, tj, WATER_Y, WorldGrid } from '../world/WorldGrid';
 import type { ProceduralTextures } from '../world/Textures';
 import type { HouseRecord, WorldBuildings } from '../world/Buildings';
+import { HOUSE_STYLES, HOUSE_WOOD_COST, isHouseRoof } from '../world/HouseConstruction';
 import { ROOM_CONFIG } from '../world/RoomCatalog';
 import type { RoomScene } from '../world/RoomScene';
 import type { WorldVegetation } from '../world/Vegetation';
@@ -14,11 +15,13 @@ import type { Pool } from '../core/Particles';
 import type { AudioEngine } from '../core/AudioEngine';
 import type { Engine } from '../core/Engine';
 import type { Dragon } from '../entities/Dragon';
-import { HOUSE_WOOD_COST, MOVE_KEYS, STRIKES_TO_FELL, type HeroController, type MoveDirection } from '../entities/HeroController';
+import { MOVE_KEYS, STRIKES_TO_FELL, type BuildingSite, type HeroController, type MoveDirection } from '../entities/HeroController';
 import type { Villager } from '../entities/Villager';
 import { itemIcon, type ItemIcon } from './ItemIcons';
 import type { RoomEditorHUD } from './RoomEditorHUD';
+import { Minimap } from './Minimap';
 import type { MultiplayerManager } from '../multiplayer/MultiplayerManager';
+import type { PlayerIdentity } from '../auth/types';
 
 type BagEntry = {
   id: ItemIcon;
@@ -56,6 +59,7 @@ export class HUD {
   private readonly ndc = new THREE.Vector2();
   private readonly labelPoint = new V3();
   private readonly npcNameRange = 5;
+  private readonly minimap: Minimap;
 
   private readonly pctx: CanvasRenderingContext2D;
   private readonly bag = $('bag') as HTMLDialogElement;
@@ -111,6 +115,9 @@ export class HUD {
   private readonly roomEditor: RoomEditorHUD;
   private readonly onEnterHouse: (house: HouseRecord) => void;
   private readonly onExitRoom: () => void;
+  private identity: PlayerIdentity;
+  private readonly onRename: (name: string) => Promise<PlayerIdentity>;
+  private readonly onSignOut: () => Promise<void>;
 
   constructor(opts: {
     engine: Engine;
@@ -130,6 +137,9 @@ export class HUD {
     roomEditor: RoomEditorHUD;
     onEnterHouse: (house: HouseRecord) => void;
     onExitRoom: () => void;
+    identity: PlayerIdentity;
+    onRename: (name: string) => Promise<PlayerIdentity>;
+    onSignOut: () => Promise<void>;
   }) {
     this.engine = opts.engine;
     this.fishingVisuals = new FishingVisuals(opts.engine.scene);
@@ -148,6 +158,23 @@ export class HUD {
     this.roomEditor = opts.roomEditor;
     this.onEnterHouse = opts.onEnterHouse;
     this.onExitRoom = opts.onExitRoom;
+    this.identity = opts.identity;
+    this.onRename = opts.onRename;
+    this.onSignOut = opts.onSignOut;
+
+    this.minimap = new Minimap({
+      canvas: $('minimapCanvas') as HTMLCanvasElement,
+      grid: opts.grid,
+      vegetation: opts.vegetation,
+      buildings: opts.buildings,
+      hero: opts.hero,
+      engine: opts.engine,
+      multiplayer: opts.multiplayer,
+      onTravel: () => {
+        this.followHero = this.follow = false;
+        this.syncFollow();
+      },
+    });
 
     this.selRing = new THREE.Mesh(
       new THREE.RingGeometry(0.4, 0.55, 28),
@@ -183,6 +210,7 @@ export class HUD {
 
     this.bindInventory();
     this.bindFishing();
+    this.bindProfile();
     this.hero.onBuildStatusChange = () => this.refreshBuildStatus();
     this.hero.onChopProgressChange = (hits) => this.showChopProgress(hits);
     this.bindUI();
@@ -205,6 +233,7 @@ export class HUD {
 
   public setMultiplayerStatus(connected: boolean, playerCount: number): void {
     const badge = $('mpStatus');
+    $('destroyBlueprint').hidden = !this.hero.canDestroyBlueprint;
     badge.classList.toggle('on', connected);
     badge.textContent = connected ? `Online · ${playerCount} traveler${playerCount === 1 ? '' : 's'}` : 'Offline · 1 online';
   }
@@ -264,7 +293,7 @@ export class HUD {
     if (world.raid) this.endRaid(true);
     world.festival = true;
     this.buildings.festGroup.visible = true;
-    this.banner('🎉 HARVEST FESTIVAL 🎉', 'The bonfire roars — lanterns, music & dancing in the plaza!');
+    this.banner('HARVEST FESTIVAL 🎉', 'The bonfire roars — lanterns, music & dancing in the plaza!');
     this.audio.bell(3);
     for (let k = 0; k < 220; k++) {
       const col = pick([
@@ -311,7 +340,7 @@ export class HUD {
     world.raid = true;
     world.raidT = 0;
     this.dragon.enter();
-    this.banner('🐉 DRAGON RAID! 🐉', 'Guards — draw your swords! Everyone else — get indoors!', 'red', 4500);
+    this.banner('DRAGON RAID! 🐉', 'Guards — draw your swords! Everyone else — get indoors!', 'red', 4500);
     this.audio.bell(6, true);
     this.villagers.forEach((v) => v.react());
     this.syncEvents();
@@ -340,9 +369,9 @@ export class HUD {
 
   public syncEvents(): void {
     $('evFestival').classList.toggle('on', world.festival);
-    $('evFestival').textContent = world.festival ? '🎉 End Festival' : '🎉 Harvest Festival';
+    $('evFestival').textContent = world.festival ? 'End Festival' : 'Harvest Festival';
     $('evRaid').classList.toggle('on', world.raid);
-    $('evRaid').textContent = world.raid ? '🐉 Dragon Raid — in progress!' : '🐉 Dragon Raid';
+    $('evRaid').textContent = world.raid ? 'Dragon Raid — in progress!' : 'Dragon Raid';
   }
 
   public select(v: Villager | null): void {
@@ -374,12 +403,12 @@ export class HUD {
 
   public syncFollow(): void {
     $('followBtn').classList.toggle('on', this.follow);
-    $('followBtn').textContent = this.follow ? '📍 Following — click to release' : '📍 Follow with camera';
+    $('followBtn').textContent = this.follow ? 'Following — click to release' : 'Follow with camera';
   }
 
   private setBar(id: string, f: number, txt: string): void {
     const b = $(id);
-    (b.firstElementChild as HTMLElement).style.width = `${clamp(f, 0, 1) * 100}%`;
+    b.style.setProperty('--fill', `${clamp(f, 0, 1) * 100}%`);
     b.lastElementChild!.textContent = txt;
   }
 
@@ -408,7 +437,7 @@ export class HUD {
     }
     $('iMood').textContent = v.mood;
     $('iAct').textContent = v.activity;
-    $('iGold').textContent = `🪙 ${v.gold} gold`;
+    $('iGold').textContent = `${v.gold} gold`;
     const ik = v.inv.map((i) => i.name + i.qty).join('|');
     if (ik !== this.invKey) {
       this.invKey = ik;
@@ -417,16 +446,110 @@ export class HUD {
           const li = document.createElement('li');
           li.title = i.name;
           const icon = document.createElement('span');
-          icon.textContent = i.icon;
+          icon.dataset.icon = i.icon;
+          icon.setAttribute('aria-hidden', 'true');
+          const label = document.createElement('span');
+          label.textContent = i.name;
           const qty = document.createElement('em');
           qty.textContent = i.qty > 1 ? `×${i.qty}` : '';
-          li.append(icon, i.name, qty);
+          li.append(icon, label, qty);
           return li;
         })
       );
     }
     this.pctx.clearRect(0, 0, 16, 24);
     this.pctx.drawImage(v.sheet, v.frame * 16, 0, 16, 24, 0, 0, 16, 24);
+  }
+
+  private drawPortrait(canvas: HTMLCanvasElement): void {
+    const ctx = canvas.getContext('2d')!;
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(this.hero.sheet, this.hero.frame * 16, 0, 16, canvas.height, 0, 0, canvas.width, canvas.height);
+  }
+
+  private renderProfileCard(): void {
+    this.drawPortrait($('playerPortraitCanvas') as HTMLCanvasElement);
+  }
+
+  private openProfile(): void {
+    const dialog = $('profile') as HTMLDialogElement;
+    if (dialog.open) return;
+    this.clearPlayerMovement();
+    this.hero.cancelInteraction();
+    const nameInput = dialog.querySelector<HTMLInputElement>('input[name="name"]')!;
+    nameInput.value = this.hero.name;
+    $('profileName').textContent = this.hero.name;
+    $('profileClass').textContent = 'Traveler · Level 1';
+    const isAccount = this.identity.kind === 'account';
+    const role = this.multiplayer.isConnected ? this.multiplayer.role : this.identity.role;
+    $('profileRole').textContent = role === 'admin' ? 'Admin' : 'Player';
+    $('profileKind').textContent = isAccount ? 'Signed in' : 'Playing as guest';
+    $('profileUsername').textContent = isAccount
+      ? this.identity.username ?? '—'
+      : 'Guest (no account)';
+    const errorEl = $('profileForm').querySelector<HTMLElement>('.profileError');
+    if (errorEl) errorEl.textContent = '';
+    this.drawPortrait($('profilePortraitCanvas') as HTMLCanvasElement);
+    dialog.showModal();
+    nameInput.select();
+  }
+
+  private bindProfile(): void {
+    $('playerCard').addEventListener('click', () => this.openProfile());
+
+    const form = $('profileForm') as HTMLFormElement;
+    const signOut = $('profileSignOut') as HTMLButtonElement;
+    const saveName = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    const errorEl = form.querySelector<HTMLElement>('.profileError')!;
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (saveName.disabled) return;
+      const dialog = $('profile') as HTMLDialogElement;
+      const nameInput = form.querySelector<HTMLInputElement>('input[name="name"]')!;
+      const name = nameInput.value.replace(/[\x00-\x1f\x7f]/g, '').trim();
+      if (name.length < 2 || name.length > 20) {
+        if (errorEl) errorEl.textContent = 'Names must be 2–20 characters.';
+        return;
+      }
+      if (name === this.hero.name) {
+        dialog.close();
+        return;
+      }
+      saveName.disabled = true;
+      signOut.disabled = true;
+      if (errorEl) errorEl.textContent = '';
+      try {
+        this.identity = await this.onRename(name);
+        this.hero.name = this.identity.name;
+        if (this.multiplayer.isConnected) this.multiplayer.sendName(this.identity.name);
+        this.appendChatMessage('System', `You are now known as ${this.identity.name}.`, true);
+        this.renderProfileCard();
+        dialog.close();
+      } catch (err) {
+        if (errorEl) errorEl.textContent = err instanceof Error ? err.message : 'Could not save the name.';
+      } finally {
+        saveName.disabled = false;
+        signOut.disabled = false;
+      }
+    });
+
+    signOut.addEventListener('click', async () => {
+      signOut.disabled = true;
+      saveName.disabled = true;
+      signOut.textContent = 'Signing out…';
+      errorEl.textContent = '';
+      try {
+        await this.onSignOut();
+      } catch (err) {
+        errorEl.textContent = err instanceof Error ? err.message : 'Could not sign out.';
+        signOut.textContent = 'Sign out';
+        signOut.disabled = false;
+        saveName.disabled = false;
+      }
+    });
+
+    this.renderProfileCard();
   }
 
   private bindFishing(): void {
@@ -670,16 +793,61 @@ export class HUD {
     });
   }
 
+  private readonly houseRemoval = $('houseRemoval') as HTMLDialogElement;
+  private houseToDestroy: HouseRecord | null = null;
+  private movingHouse: HouseRecord | null = null;
+  private readonly blueprintRemoval = $('blueprintRemoval') as HTMLDialogElement;
+  private blueprintToDestroy: BuildingSite | null = null;
+  private readonly houseStyleDialog = $('houseStyle') as HTMLDialogElement;
+  private blueprintDraft: [number, number] | null = null;
+
+  private nearbyOwnedHouse(): HouseRecord | undefined {
+    const house = this.buildings.findHouseAtDoor(this.hero.i, this.hero.j);
+    return house && this.hero.canManageHouse(house) ? house : undefined;
+  }
+
+  private cancelHouseMove(): void {
+    this.movingHouse = null;
+    this.hero.previewBlueprint(null);
+  }
+
+  private chooseHouseStyle(tile: [number, number]): void {
+    const error = this.hero.blueprintError(...tile);
+    if (error) {
+      this.toast(error);
+      return;
+    }
+    this.clearPlayerMovement();
+    this.blueprintDraft = tile;
+    this.hero.previewBlueprint(tile);
+    this.houseStyleDialog.showModal();
+  }
+
+  private renderConstructionProgress(): void {
+    const site = this.hero.buildingSite;
+    if (!site) return;
+    const building = site.completesAt !== undefined;
+    const progress = building ? this.hero.constructionProgress : site.stored / HOUSE_WOOD_COST;
+    $('speedUpConstruction').hidden = !building || progress >= 1 || !site.shared?.id ||
+      !this.multiplayer.isConnected || this.multiplayer.role !== 'admin' || site.accelerated === true;
+    ($('buildMeter') as HTMLProgressElement).value = progress;
+    $('buildProgress').textContent = building
+      ? `Building · ${Math.floor(progress * 100)}%${site.accelerated ? ' · 2×' : ''}`
+      : `House · ${site.stored}/${HOUSE_WOOD_COST} wood`;
+  }
+
   public refreshBuildStatus(): void {
     this.refreshInventory();
     const throwButton = $('throwItem') as HTMLButtonElement;
     throwButton.classList.toggle('hide', !this.hero.carrying);
     throwButton.disabled = !this.hero.throwLimit;
     $('buildStatus').classList.toggle('hide', !this.hero.buildingSite);
+    $('destroyBlueprint').hidden = !this.hero.canDestroyBlueprint;
     if (!this.hero.buildingSite) return;
-    const { stored } = this.hero.buildingSite;
-    $('buildProgress').textContent = `House · ${stored}/${HOUSE_WOOD_COST} wood · ${Math.round((stored / HOUSE_WOOD_COST) * 100)}%`;
-    ($('depositWood') as HTMLButtonElement).disabled = !this.hero.deliveryLimit;
+    this.renderConstructionProgress();
+    const deposit = $('depositWood') as HTMLButtonElement;
+    deposit.hidden = this.hero.buildingSite.completesAt !== undefined;
+    deposit.disabled = !this.hero.deliveryLimit;
   }
 
   private askQuantity(action: 'throw' | 'deposit'): void {
@@ -708,7 +876,8 @@ export class HUD {
     progress.classList.toggle('hide', hits === null);
     if (hits !== null) {
       const percent = Math.round((hits / STRIKES_TO_FELL) * 100);
-      progress.textContent = `Chopping · ${percent}%`;
+      ($('chopMeter') as HTMLProgressElement).value = hits / STRIKES_TO_FELL;
+      $('chopProgressText').textContent = `Chopping · ${percent}%`;
     }
   }
 
@@ -764,8 +933,61 @@ export class HUD {
       this.syncFollow();
     });
 
+    $('moveHouse').addEventListener('click', () => {
+      const house = this.nearbyOwnedHouse();
+      if (!house) return;
+      this.clearPlayerMovement();
+      this.hero.cancelInteraction();
+      this.hero.path = [];
+      this.hero.setBlueprintMode(false);
+      this.movingHouse = house;
+    });
+    $('cancelHouseMove').addEventListener('click', () => this.cancelHouseMove());
+    $('destroyHouse').addEventListener('click', () => {
+      const house = this.nearbyOwnedHouse();
+      if (!house) return;
+      this.clearPlayerMovement();
+      this.hero.cancelInteraction();
+      this.hero.path = [];
+      this.houseToDestroy = house;
+      this.houseRemoval.returnValue = '';
+      this.houseRemoval.showModal();
+    });
+    this.houseRemoval.addEventListener('close', () => {
+      if (this.houseRemoval.returnValue === 'destroy' && this.houseToDestroy) {
+        this.hero.manageHouse(this.houseToDestroy);
+      }
+      this.houseToDestroy = null;
+    });
     $('depositWood').addEventListener('click', () => this.askQuantity('deposit'));
+    $('speedUpConstruction').addEventListener('click', () => this.multiplayer.speedUpConstruction());
+    $('destroyBlueprint').addEventListener('click', () => {
+      if (!this.hero.canDestroyBlueprint) return;
+      this.clearPlayerMovement();
+      this.blueprintToDestroy = this.hero.buildingSite;
+      this.blueprintRemoval.returnValue = '';
+      this.blueprintRemoval.showModal();
+    });
+    this.blueprintRemoval.addEventListener('close', () => {
+      if (this.blueprintRemoval.returnValue === 'destroy' && this.blueprintToDestroy) {
+        this.hero.destroyBlueprint(this.blueprintToDestroy);
+      }
+      this.blueprintToDestroy = null;
+    });
     $('throwItem').addEventListener('click', () => this.askQuantity('throw'));
+    const houseRoof = $('houseRoof') as HTMLSelectElement;
+    houseRoof.replaceChildren(...HOUSE_STYLES.map(({ label, roof }) => new Option(label, roof)));
+    this.houseStyleDialog.querySelector('form')!.addEventListener('submit', (event) => {
+      if (event.submitter?.getAttribute('formmethod') === 'dialog') return;
+      event.preventDefault();
+      if (!this.blueprintDraft || !isHouseRoof(houseRoof.value)) return;
+      this.hero.placeBlueprint(...this.blueprintDraft, houseRoof.value);
+      this.houseStyleDialog.close();
+    });
+    this.houseStyleDialog.addEventListener('close', () => {
+      this.blueprintDraft = null;
+      this.hero.previewBlueprint(null);
+    });
     $('quantityForm').addEventListener('submit', (event) => {
       if ((event as SubmitEvent).submitter?.getAttribute('formmethod') === 'dialog') return;
       event.preventDefault();
@@ -907,6 +1129,7 @@ export class HUD {
       p.y = e.clientY;
       if (this.downPos && Math.hypot(e.clientX - this.downPos.x, e.clientY - this.downPos.y) < 6) return;
       this.downPos = null;
+      if (this.hero.placingBlueprint || this.movingHouse) this.hero.previewBlueprint(null);
       this.engine.lastInput = world.T;
       const inRoom = this.hero.location !== 'village';
       if (this.pointers.size === 2) {
@@ -971,6 +1194,10 @@ export class HUD {
         const villager = this.pickAt(e.clientX, e.clientY);
         const point = this.pickMapPoint();
         const tile: [number, number] | null = point ? [ti(point.x), tj(point.z)] : null;
+        if (this.movingHouse) {
+          if (tile && this.hero.manageHouse(this.movingHouse, tile)) this.cancelHouseMove();
+          return;
+        }
         if (this.hero.rodEquipped && point && tile && this.isFishingWater(...tile)) {
           this.castLine(point);
           return;
@@ -995,7 +1222,7 @@ export class HUD {
           return;
         }
         if (this.hero.placingBlueprint) {
-          if (tile) this.hero.placeBlueprint(...tile);
+          if (tile) this.chooseHouseStyle(tile);
           else this.toast('Choose a tile on the map for the blueprint.');
           return;
         }
@@ -1036,6 +1263,9 @@ export class HUD {
 
     canvas.addEventListener('pointerup', endPtr);
     canvas.addEventListener('pointercancel', endPtr);
+    canvas.addEventListener('pointerleave', () => {
+      if (!this.houseStyleDialog.open) this.hero.previewBlueprint(null);
+    });
     canvas.addEventListener(
       'wheel',
       (e) => {
@@ -1060,7 +1290,15 @@ export class HUD {
       if (document.hidden) this.clearPlayerMovement();
     });
     window.addEventListener('keydown', (e) => {
-      if (this.bag.open || this.quantityDialog.open || this.roomEditor.isModalOpen()) return;
+      if (this.bag.open || this.quantityDialog.open || this.houseStyleDialog.open || this.blueprintRemoval.open || this.houseRemoval.open || this.roomEditor.isModalOpen()) return;
+      if (this.movingHouse) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          this.cancelHouseMove();
+          return;
+        }
+        if (e.code === 'KeyE') return;
+      }
       if (this.cast) {
         const target = e.target as HTMLElement | null;
         if (e.code === 'Space' && this.fishingRound &&
@@ -1228,9 +1466,10 @@ export class HUD {
       return;
     }
     const villager = this.pickAt(e.clientX, e.clientY);
-    const tile = this.hero.buildingSite || this.hero.rodEquipped ? this.pickMapTile() : null;
+    const tile = this.movingHouse || this.hero.placingBlueprint || this.hero.buildingSite || this.hero.rodEquipped ? this.pickMapTile() : null;
+    if (this.hero.placingBlueprint || this.movingHouse) this.hero.previewBlueprint(tile, !!this.movingHouse);
     this.engine.canvas.style.cursor =
-      this.hero.placingBlueprint || this.hero.bowEquipped ||
+      this.movingHouse || this.hero.placingBlueprint || this.hero.bowEquipped ||
       (this.hero.canFish() && tile && this.isFishingWater(...tile))
         ? 'crosshair'
         : villager ||
@@ -1308,6 +1547,12 @@ export class HUD {
     if ((this.uiT += dt) < 0.1) return;
     this.uiT = 0;
     this.refreshInventory();
+    if (!inRoom && this.hero.buildingSite?.completesAt !== undefined) this.renderConstructionProgress();
+    const manageable = this.nearbyOwnedHouse();
+    if (this.movingHouse && (manageable !== this.movingHouse || this.hero.placingBlueprint)) this.cancelHouseMove();
+    $('houseActions').hidden = !manageable;
+    $('moveHouse').hidden = $('destroyHouse').hidden = !!this.movingHouse;
+    $('moveHouseHint').hidden = $('cancelHouseMove').hidden = !this.movingHouse;
     if (!this.hero.step) {
       if (inRoom) {
         const atDoor =
@@ -1316,7 +1561,7 @@ export class HUD {
           this.hero.j === ROOM_CONFIG.doorTile[1];
         this.roomEditor.setDoorPrompt(atDoor ? 'Press E or tap · Exit House' : null, atDoor ? () => this.onExitRoom() : null);
       } else {
-        const house = this.buildings.findHouseAtDoor(this.hero.i, this.hero.j);
+        const house = this.movingHouse ? undefined : this.buildings.findHouseAtDoor(this.hero.i, this.hero.j);
         this.roomEditor.setDoorPrompt(
           house ? `Press E or tap · Enter ${house.label}` : null,
           house ? () => this.onEnterHouse(house) : null
@@ -1333,5 +1578,6 @@ export class HUD {
     $('phase').textContent = phaseName(world.time);
     $('weatherOut').textContent = weatherName(world.weather).replace('Heavy ', '');
     if (this.selected) this.renderInspector();
+    this.minimap.update();
   }
 }

@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { DEFAULT_HOUSE_ROOF, HOUSE_ACCELERATION, HOUSE_BUILD_MS, HOUSE_WOOD_COST, hasHouseEntrance, houseFootprint, isHouseRoof, type HouseRoof } from '../src/world/HouseConstruction';
 import {
   createDefaultRoomLayout,
   CUSTOM_SPRITE_PREFIX,
@@ -5,26 +7,31 @@ import {
   isValidWallStyle,
   ROOM_CONFIG,
 } from '../src/world/RoomCatalog';
+import { FACE, HOUSES, WorldGrid, wx, wz, type TileCoord } from '../src/world/WorldGrid';
 import { RoomGrid } from '../src/world/RoomGrid';
 import type { CustomSpriteDef, PlacedRoomItem, RoomLayout, RoomRotation, RoomSurface } from '../src/world/RoomTypes';
 
 export const STRIKES_TO_FELL = 3;
-export const HOUSE_WOOD_COST = 6;
+export { HOUSE_WOOD_COST };
 
 const DATA_URL_RE = /^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/;
 
 export interface WoodDropState {
   id: string;
-  treeIndex: number;
+  treeIndex?: number;
   i: number;
   j: number;
   quantity: number;
 }
 
 export interface BuildingSiteState {
+  id: string;
   i: number;
   j: number;
   stored: number;
+  roof: HouseRoof;
+  completesAt?: number;
+  accelerated?: boolean;
 }
 
 export interface CompletedHouseState {
@@ -48,10 +55,14 @@ export class CoopWorldStore {
   private treeHits = new Map<number, number>();
   private woodDrops = new Map<string, WoodDropState>();
   private buildingSite: BuildingSiteState | null = null;
-  private siteOwner: { token?: string; name?: string } = {};
+  private siteOwner: { token?: string; name?: string; principal?: string } = {};
   private completedHouses: CompletedHouseState[] = [];
+  private houseOwners = new Map<string, string>();
+  private readonly terrain = new WorldGrid();
   private rooms = new Map<string, RoomLayout>();
   private nextDropSeq = 1;
+
+  constructor(private readonly now = Date.now) {}
 
   public hitTree(
     treeIndex: number,
@@ -102,7 +113,9 @@ export class CoopWorldStore {
     i: number,
     j: number,
     ownerToken?: string,
-    ownerName?: string
+    ownerName?: string,
+    roof: unknown = DEFAULT_HOUSE_ROOF,
+    principal?: string
   ): { ok: true; site: BuildingSiteState } | { ok: false; reason: string } {
     if (!Number.isInteger(i) || !Number.isInteger(j) || i < 1 || i > 70 || j < 1 || j > 69) {
       return { ok: false, reason: 'Invalid blueprint coordinates.' };
@@ -110,21 +123,49 @@ export class CoopWorldStore {
     if (this.buildingSite) {
       return { ok: false, reason: 'A shared house blueprint is already active.' };
     }
-    this.buildingSite = { i, j, stored: 0 };
+    if (!isHouseRoof(roof)) return { ok: false, reason: 'Invalid house style.' };
+    if (this.completedHouses.some((house) => Math.abs(house.i - i) <= 2 && Math.abs(house.j - j) <= 2)) {
+      return { ok: false, reason: 'Another house already occupies that footprint.' };
+    }
+    this.buildingSite = { id: randomUUID(), i, j, stored: 0, roof };
     this.siteOwner = {
+      principal,
       token: ownerToken ? String(ownerToken).slice(0, 64) : undefined,
       name: ownerName ? String(ownerName).slice(0, 24) : undefined,
     };
     return { ok: true, site: { ...this.buildingSite } };
   }
 
-  public depositWood(
-    requestedAmount: number
-  ):
-    | { ok: true; accepted: number; stored: number; completedHouse?: CompletedHouseState; room?: RoomLayout }
+  public canDestroyBlueprint(principal: string): boolean {
+    return this.buildingSite !== null && this.siteOwner.principal === principal;
+  }
+
+  public destroyBlueprint(id: unknown, principal: string):
+    | { ok: true; id: string; drop?: WoodDropState }
     | { ok: false; reason: string } {
-    if (!this.buildingSite) {
-      return { ok: false, reason: 'No active blueprint.' };
+    const site = this.buildingSite;
+    if (!site || site.id !== id || (site.completesAt !== undefined && this.now() >= site.completesAt)) {
+      return { ok: false, reason: 'That blueprint is no longer available.' };
+    }
+    if (!this.canDestroyBlueprint(principal)) {
+      return { ok: false, reason: 'Only the builder can destroy this blueprint.' };
+    }
+    const drop = site.stored > 0
+      ? { id: `drop_${this.nextDropSeq++}`, i: site.i, j: site.j + 2, quantity: site.stored }
+      : undefined;
+    if (drop) this.woodDrops.set(drop.id, drop);
+    this.buildingSite = null;
+    this.siteOwner = {};
+    return { ok: true, id: site.id, drop };
+  }
+
+  public depositWood(
+    requestedAmount: number, siteId?: unknown
+  ):
+    | { ok: true; accepted: number; stored: number; completesAt?: number }
+    | { ok: false; reason: string } {
+    if (!this.buildingSite || (siteId !== undefined && this.buildingSite.id !== siteId)) {
+      return { ok: false, reason: 'That blueprint is no longer available.' };
     }
     const amount = Math.floor(requestedAmount);
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -137,26 +178,97 @@ export class CoopWorldStore {
     }
     this.buildingSite.stored += accepted;
     const stored = this.buildingSite.stored;
-    if (stored >= HOUSE_WOOD_COST) {
-      const id = `house_${this.buildingSite.i}_${this.buildingSite.j}`;
-      const completedHouse: CompletedHouseState = {
-        id,
-        i: this.buildingSite.i,
-        j: this.buildingSite.j,
-        roof: 'thatch',
-      };
-      if (this.siteOwner.token) completedHouse.ownerToken = this.siteOwner.token;
-      if (this.siteOwner.name) completedHouse.ownerName = this.siteOwner.name;
-      this.completedHouses.push(completedHouse);
+    if (stored === HOUSE_WOOD_COST) this.buildingSite.completesAt = this.now() + HOUSE_BUILD_MS;
+    return { ok: true, accepted, stored, completesAt: this.buildingSite.completesAt };
+  }
 
-      const room = createDefaultRoomLayout(id, this.siteOwner.token, this.siteOwner.name);
-      this.rooms.set(id, room);
-
-      this.buildingSite = null;
-      this.siteOwner = {};
-      return { ok: true, accepted, stored, completedHouse, room: this.cloneRoom(room) };
+  public accelerateConstruction(id: unknown):
+    | { ok: true; id: string; completesAt: number; serverTime: number }
+    | { ok: false; reason: string } {
+    const site = this.buildingSite;
+    const serverTime = this.now();
+    if (!site || site.id !== id || site.completesAt === undefined || site.completesAt <= serverTime) {
+      return { ok: false, reason: 'There is no active construction to speed up.' };
     }
-    return { ok: true, accepted, stored };
+    if (site.accelerated) return { ok: false, reason: 'Construction is already running at double speed.' };
+    site.completesAt = serverTime + (site.completesAt - serverTime) / HOUSE_ACCELERATION;
+    site.accelerated = true;
+    return { ok: true, id: site.id, completesAt: site.completesAt, serverTime };
+  }
+
+  public completeHouse(): { house: CompletedHouseState; room: RoomLayout } | null {
+    const site = this.buildingSite;
+    if (!site?.completesAt || this.now() < site.completesAt) return null;
+    const id = `house_${site.i}_${site.j}_${site.id}`;
+    const house: CompletedHouseState = { id, i: site.i, j: site.j, roof: site.roof };
+    if (this.siteOwner.token) house.ownerToken = this.siteOwner.token;
+    if (this.siteOwner.name) house.ownerName = this.siteOwner.name;
+    this.completedHouses.push(house);
+    if (this.siteOwner.principal) this.houseOwners.set(id, this.siteOwner.principal);
+
+    const room = createDefaultRoomLayout(id, this.siteOwner.token, this.siteOwner.name);
+    this.rooms.set(id, room);
+    this.buildingSite = null;
+    this.siteOwner = {};
+    return { house, room: this.cloneRoom(room) };
+  }
+
+  public ownsHouse(id: string, principal: string): boolean {
+    return this.houseOwners.get(id) === principal;
+  }
+
+  public ownedHouseIds(principal: string): string[] {
+    return [...this.houseOwners.keys()].filter((id) => this.ownsHouse(id, principal));
+  }
+
+  public changeHouse(
+    id: string, principal: string, players: Iterable<{ x: number; z: number; location: string }>,
+    actor: { x: number; z: number; location: string }, destination?: TileCoord
+  ): { ok: true } | { ok: false; reason: string } {
+    const index = this.completedHouses.findIndex((house) => house.id === id);
+    const house = this.completedHouses[index];
+    if (!house || !this.ownsHouse(id, principal)) {
+      return { ok: false, reason: 'Only the house owner can move or destroy it.' };
+    }
+    if (actor.location !== 'village' || Math.hypot(actor.x - wx(house.i), actor.z - wz(house.j + 2)) > 0.85) {
+      return { ok: false, reason: 'Stand at your house entrance to manage it.' };
+    }
+    const travelers = [...players];
+    if (travelers.some((player) => player.location === `room:${id}`)) {
+      return { ok: false, reason: 'Wait until everyone has left the house.' };
+    }
+    if (!destination) {
+      this.completedHouses.splice(index, 1);
+      this.houseOwners.delete(id);
+      this.rooms.delete(id);
+      return { ok: true };
+    }
+
+    const [i, j] = destination;
+    const footprint = houseFootprint(this.terrain, i, j);
+    if (!footprint || !hasHouseEntrance(this.terrain, i, j)) {
+      return { ok: false, reason: 'Choose a clear, flat plot with room for an entrance.' };
+    }
+    const structures = [
+      ...HOUSES.map(([x, z, face]) => ({ i: x, j: z, door: [x + 2 * FACE[face].d[0], z + 2 * FACE[face].d[1]] })),
+      ...[...this.completedHouses, ...(this.buildingSite ? [this.buildingSite] : [])].map((site) =>
+        ({ i: site.i, j: site.j, door: [site.i, site.j + 2] })),
+    ];
+    const near = (x: number, z: number, tx: number, tz: number, radius: number): boolean =>
+      Math.abs(x - tx) <= radius && Math.abs(z - tz) <= radius;
+    if (structures.some((site) =>
+      near(i, j, site.i, site.j, 2) ||
+      near(i, j, site.door[0], site.door[1], 2) ||
+      near(i, j + 2, site.i, site.j, 1) ||
+      (i === site.door[0] && j + 2 === site.door[1])
+    ) || travelers.some((player) =>
+      player.location === 'village' && near(player.x, player.z, wx(i), wz(j), 1.5)
+    ) || [...this.woodDrops.values()].some((drop) => near(i, j, drop.i, drop.j, 1))) {
+      return { ok: false, reason: 'The destination or entrance is occupied.' };
+    }
+    house.i = i;
+    house.j = j;
+    return { ok: true };
   }
 
   public getRoom(houseId: string): RoomLayout | undefined {

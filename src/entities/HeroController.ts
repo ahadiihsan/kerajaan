@@ -3,9 +3,10 @@ import * as THREE from 'three';
 import { clamp, lerp, R, V3 } from '../utils/math';
 import { idx, inGrid, N, T, TH, ti, tj, WATER_Y, WorldGrid, wx, wz, type TileCoord } from '../world/WorldGrid';
 import type { NavigationGrid } from '../world/NavigationGrid';
-import { getOrCreateOwnerToken, saveOfflineHouse } from '../world/LocalRoomStorage';
+import { getOrCreateOwnerToken, moveOfflineHouse, removeOfflineHouse, saveOfflineHouse } from '../world/LocalRoomStorage';
 import type { SharedMaterials, ProceduralTextures } from '../world/Textures';
-import type { WorldBuildings } from '../world/Buildings';
+import type { HouseConstruction, HouseRecord, WorldBuildings } from '../world/Buildings';
+import { DEFAULT_HOUSE_ROOF, HOUSE_ACCELERATION, HOUSE_BUILD_MS, HOUSE_WOOD_COST, hasHouseEntrance, houseFootprint, type HouseRoof } from '../world/HouseConstruction';
 import type { WorldVegetation } from '../world/Vegetation';
 import { DEER_MEAT_YIELD, type WorldWildlife } from '../world/Wildlife';
 import type { AudioEngine } from '../core/AudioEngine';
@@ -15,7 +16,7 @@ import { characterSprite, DEFAULT_TRAVELER_PALETTE, type TravelerPalette } from 
 import { BOW_IDLE_FRAME, BOW_RAISE_FRAME, FISH_CAST_FRAME, FISH_HOLD_FRAME, TRAVELER_FRAME_COUNT } from './TravelerFrames';
 
 export const STRIKES_TO_FELL = 3;
-export const HOUSE_WOOD_COST = 6;
+export { HOUSE_WOOD_COST };
 const BOW_DRAW_TIME = 0.24;
 const BOW_RELEASE_END = 0.35;
 const BOW_SHOT_TIME = 0.52;
@@ -84,6 +85,12 @@ export interface BuildingSite {
   j: number;
   mesh: THREE.Group;
   stored: number;
+  roof: HouseRoof;
+  shared?: { id?: string; canDestroy: boolean };
+  blockedTiles?: number[];
+  completesAt?: number;
+  accelerated?: boolean;
+  construction?: HouseConstruction;
 }
 
 export type HeroInteraction =
@@ -95,8 +102,10 @@ export interface HeroCoopBridge {
   isConnected: () => boolean;
   sendTreeHit: (treeIndex: number) => void;
   sendWoodLoot: (dropId: string) => void;
-  sendBlueprintPlace: (i: number, j: number) => void;
-  sendWoodDeposit: (amount: number) => void;
+  sendBlueprintPlace: (i: number, j: number, roof: HouseRoof) => void;
+  sendWoodDeposit: (amount: number, siteId?: string) => void;
+  sendBlueprintDestroy: (id: string) => void;
+  sendHouseAction: (houseId: string, destination?: TileCoord) => void;
 }
 
 export class HeroController {
@@ -167,6 +176,10 @@ export class HeroController {
   private readonly arrows: ArrowProjectile[] = [];
   private shotTime = BOW_SHOT_TIME;
   private shotTarget: (() => THREE.Vector3) | null = null;
+  private readonly blueprintPreview = new THREE.Group();
+  private readonly previewInk = new THREE.MeshBasicMaterial({
+    transparent: true, opacity: 0.48, depthWrite: false,
+  });
   private readonly blueprintInk = new THREE.MeshBasicMaterial({ color: 0x56b8fc });
   private readonly blueprintLine = new THREE.BoxGeometry(1, 0.025, 0.055);
   private readonly toast: (msg: string, ms?: number) => void;
@@ -197,6 +210,10 @@ export class HeroController {
     palette?: TravelerPalette;
   }) {
     this.villageScene = opts.scene;
+    const previewTile = new THREE.BoxGeometry(0.94, 0.025, 0.94);
+    for (let k = 0; k < 9; k++) this.blueprintPreview.add(new THREE.Mesh(previewTile, this.previewInk));
+    this.blueprintPreview.visible = false;
+    this.villageScene.add(this.blueprintPreview);
     this.worldGrid = opts.grid;
     this.scene = opts.scene;
     this.grid = opts.grid;
@@ -351,6 +368,7 @@ export class HeroController {
 
   public setBlueprintMode(active: boolean): void {
     this.placingBlueprint = active;
+    if (!active) this.previewBlueprint(null);
     if (active) {
       this.setRodMode(false);
       this.setCarryItem(null);
@@ -411,68 +429,80 @@ export class HeroController {
     return !!this.buildingSite && Math.abs(i - this.buildingSite.i) <= 1 && Math.abs(j - this.buildingSite.j) <= 1;
   }
 
-  public placeBlueprint(i: number, j: number): void {
-    if (this.buildingSite) {
-      this.toast('Finish the current house before placing another blueprint.');
-      return;
-    }
+  public blueprintError(i: number, j: number): string | undefined {
+    if (this.buildingSite) return 'Finish the current house before placing another blueprint.';
+    return this.housePlacementError(i, j);
+  }
+
+  public housePlacementError(i: number, j: number): string | undefined {
     const inside = (x: number, z: number) => Math.abs(x - i) <= 1 && Math.abs(z - j) <= 1;
-    const level = this.worldGrid.H[idx(i, j)];
-    const footprint: number[] = [];
-    for (let z = j - 1; z <= j + 1; z++) {
-      for (let x = i - 1; x <= i + 1; x++) {
-        const k = idx(x, z);
-        if (
-          !this.worldGrid.walkable(x, z) ||
-          (this.worldGrid.TYPE[k] !== T.GRASS && this.worldGrid.TYPE[k] !== T.FIELD) ||
-          this.worldGrid.stairs.has(k) ||
-          this.worldGrid.H[k] !== level ||
-          this.buildings.nearDoor(x, z)
-        ) {
-          this.toast('Choose nine clear grass or field tiles on the same level.');
-          return;
-        }
-        footprint.push(k);
-      }
+    const footprint = houseFootprint(this.worldGrid, i, j);
+    if (!footprint || footprint.some((k) => this.buildings.nearDoor(k % N, Math.floor(k / N)))) {
+      return 'Choose nine clear grass or field tiles on the same level.';
     }
     const entranceJ = j + 2;
     if (
-      !this.worldGrid.walkable(i, entranceJ) ||
-      this.worldGrid.stairs.has(idx(i, entranceJ)) ||
-      this.worldGrid.baseLv(idx(i, entranceJ)) !== level ||
+      !hasHouseEntrance(this.worldGrid, i, j) ||
       inside(this.i, this.j) ||
       inside(this.i + (this.step?.dx ?? 0), this.j + (this.step?.dz ?? 0)) ||
       this.villagers.some((v) => !v.hidden && inside(...v.tile())) ||
-      this.woodDrops.some((drop) => inside(drop.i, drop.j))
+      this.woodDrops.some((drop) => inside(drop.i, drop.j)) ||
+      this.buildings.findHouseAtDoor(i, entranceJ) !== undefined
     ) {
-      this.toast('Keep the footprint empty and leave a clear tile south of the house.');
-      return;
+      return 'Keep the footprint empty and leave a clear tile south of the house.';
     }
 
     for (const k of footprint) this.worldGrid.BLOCK[k] = 1;
-    if (!this.routeToTile(i, entranceJ)) {
+    try {
+      if (!this.routeToTile(i, entranceJ)) return 'The hero needs a path to the south entrance.';
+    } finally {
       for (const k of footprint) this.worldGrid.BLOCK[k] = 0;
-      this.toast('The hero needs a path to the south entrance.');
-      return;
     }
-
-    if (this.coop.isConnected()) {
-      for (const k of footprint) this.worldGrid.BLOCK[k] = 0;
-      this.setBlueprintMode(false);
-      this.coop.sendBlueprintPlace(i, j);
-      return;
-    }
-
-    this.applyBlueprintLocal(i, j, true);
+    return undefined;
   }
 
-  public applyBlueprintLocal(i: number, j: number, announce = true, placerName?: string): void {
+  public previewBlueprint(tile: TileCoord | null, moving = false): void {
+    this.blueprintPreview.visible = (this.placingBlueprint || moving) && tile !== null;
+    if (!this.blueprintPreview.visible || !tile) return;
+
+    const [i, j] = tile;
+    this.previewInk.color.setHex((moving ? this.housePlacementError(i, j) : this.blueprintError(i, j)) ? 0xf16c58 : 0x56b8fc);
+    this.blueprintPreview.children.forEach((mesh, k) => {
+      const x = i + k % 3 - 1;
+      const z = j + Math.floor(k / 3) - 1;
+      mesh.visible = inGrid(x, z);
+      if (mesh.visible) {
+        mesh.position.set(wx(x), this.worldGrid.groundY(wx(x), wz(z)) + 0.05, wz(z));
+      }
+    });
+  }
+
+  public placeBlueprint(i: number, j: number, roof: HouseRoof): void {
+    const error = this.blueprintError(i, j);
+    if (error) {
+      this.toast(error);
+      return;
+    }
+    if (this.coop.isConnected()) {
+      this.setBlueprintMode(false);
+      this.coop.sendBlueprintPlace(i, j, roof);
+    } else {
+      this.applyBlueprintLocal(i, j, roof);
+    }
+  }
+
+  public applyBlueprintLocal(
+    i: number, j: number, roof: HouseRoof = DEFAULT_HOUSE_ROOF, announce = true, placerName?: string, shared?: BuildingSite['shared']
+  ): void {
     if (this.buildingSite) return;
     const inside = (x: number, z: number) => Math.abs(x - i) <= 1 && Math.abs(z - j) <= 1;
     const level = this.worldGrid.H[idx(i, j)];
+    const blockedTiles: number[] = [];
     for (let z = j - 1; z <= j + 1; z++) {
       for (let x = i - 1; x <= i + 1; x++) {
-        this.worldGrid.BLOCK[idx(x, z)] = 1;
+        const k = idx(x, z);
+        if (!this.worldGrid.BLOCK[k]) blockedTiles.push(k);
+        this.worldGrid.BLOCK[k] = 1;
       }
     }
     if (inside(this.i, this.j)) {
@@ -507,7 +537,7 @@ export class HeroController {
       mesh.add(lineMesh);
     }
     this.villageScene.add(mesh);
-    this.buildingSite = { i, j, mesh, stored: 0 };
+    this.buildingSite = { i, j, mesh, stored: 0, roof, shared, blockedTiles };
     this.worldGrid.refreshGrid();
     this.setBlueprintMode(false);
     this.onBuildStatusChange?.();
@@ -518,6 +548,35 @@ export class HeroController {
           : 'Blueprint placed. Bring 6 wood to build the house.'
       );
     }
+  }
+
+  public get canDestroyBlueprint(): boolean {
+    const site = this.buildingSite;
+    return !!site && (!site.shared || (!!site.shared.id && site.shared.canDestroy && this.coop.isConnected()));
+  }
+
+  public destroyBlueprint(site: BuildingSite): void {
+    if (site !== this.buildingSite || !this.canDestroyBlueprint) return;
+    if (site.shared?.id) {
+      this.coop.sendBlueprintDestroy(site.shared.id);
+      return;
+    }
+    this.removeBlueprint(site);
+    if (site.stored > 0) {
+      this.spawnWoodDrop(`salvaged_${++this.nextThrownDrop}`, site.i, site.j + 2, site.stored).local = true;
+    }
+    this.toast('Blueprint destroyed.');
+  }
+
+  public removeBlueprint(site: BuildingSite): void {
+    if (site !== this.buildingSite) return;
+    if (this.interaction?.kind === 'build') this.cancelInteraction();
+    site.mesh.removeFromParent();
+    site.construction?.discard();
+    for (const k of site.blockedTiles ?? []) this.worldGrid.BLOCK[k] = 0;
+    this.buildingSite = null;
+    this.worldGrid.refreshGrid();
+    this.onBuildStatusChange?.();
   }
 
   public setCarryItem(item: CarryItem | null): void {
@@ -567,7 +626,7 @@ export class HeroController {
 
   public get deliveryLimit(): number {
     const site = this.buildingSite;
-    return site && this.carrying === 'wood' && !this.depositPending
+    return site && this.carrying === 'wood' && !this.depositPending && (!site.shared || this.coop.isConnected())
       ? Math.min(this.wood, HOUSE_WOOD_COST - site.stored)
       : 0;
   }
@@ -591,10 +650,10 @@ export class HeroController {
     const amount = Math.min(requested, this.deliveryLimit);
     if (amount <= 0) return;
 
-    if (this.coop.isConnected()) {
+    if (site.shared) {
       this.depositPending = true;
       this.onBuildStatusChange?.();
-      this.coop.sendWoodDeposit(amount);
+      this.coop.sendWoodDeposit(amount, site.shared.id);
       return;
     }
 
@@ -603,12 +662,14 @@ export class HeroController {
     this.applyWoodDepositLocal(site.stored + amount, amount, true);
   }
 
-  public applyWoodDepositLocal(newStored: number, added: number, announce = true, depositor?: string): void {
+  public applyWoodDepositLocal(
+    newStored: number, added: number, announce = true, depositor?: string, completesAt?: number, accelerated = false
+  ): void {
     const site = this.buildingSite;
     if (!site) return;
     const prev = site.stored;
     site.stored = Math.min(HOUSE_WOOD_COST, newStored);
-    if (site.stored < HOUSE_WOOD_COST && added > 0) {
+    if (site.stored > prev && site.stored < HOUSE_WOOD_COST && added > 0) {
       const pile = this.makeLogPile(added);
       pile.position.set(0.65, 0, -0.35 - prev * 0.1);
       site.mesh.add(pile);
@@ -616,10 +677,25 @@ export class HeroController {
         this.toast(depositor ? `${depositor} delivered ${added} wood.` : `Delivered ${added} wood.`);
       }
     }
-    this.onBuildStatusChange?.();
-    if (site.stored >= HOUSE_WOOD_COST && !this.coop.isConnected()) {
-      this.applyHouseCompletedLocal(site.i, site.j, 'thatch', announce);
+    if (site.stored === HOUSE_WOOD_COST) {
+      site.completesAt = completesAt ?? site.completesAt ?? Date.now() + HOUSE_BUILD_MS;
+      site.accelerated = accelerated;
+      if (!site.construction) {
+        site.construction = this.buildings.prepareHouse(site.i, site.j, 'S', { roof: site.roof, kind: 'player' });
+        const model = site.construction.house.g;
+        model.visible = false;
+        this.villageScene.add(model);
+        if (announce) this.toast('Construction started. The house will be ready in 2 minutes.');
+      }
     }
+    this.onBuildStatusChange?.();
+  }
+
+  public get constructionProgress(): number {
+    const site = this.buildingSite;
+    if (site?.completesAt === undefined) return 0;
+    const duration = site.accelerated ? HOUSE_BUILD_MS / HOUSE_ACCELERATION : HOUSE_BUILD_MS;
+    return clamp(1 - (site.completesAt - Date.now()) / duration, 0, 1);
   }
 
   public applyHouseCompletedLocal(
@@ -628,26 +704,44 @@ export class HeroController {
     roof = 'thatch',
     announce = true,
     builder?: string,
-    owner?: { ownerToken?: string; ownerName?: string }
+    owner?: { id?: string; ownerToken?: string; ownerName?: string; shared?: boolean; canManage?: boolean }
   ): void {
-    if (this.buildingSite && this.buildingSite.i === i && this.buildingSite.j === j) {
-      this.villageScene.remove(this.buildingSite.mesh);
+    const pending = this.buildingSite;
+    const site = pending?.i === i && pending.j === j &&
+      (owner?.shared === undefined || owner.shared === !!pending.shared) &&
+      (!pending.shared?.id || owner?.id === `house_${i}_${j}_${pending.shared.id}`)
+      ? pending : null;
+    if (site) {
+      this.villageScene.remove(site.mesh);
       this.buildingSite = null;
     }
-    for (let z = j - 1; z <= j + 1; z++) {
-      for (let x = i - 1; x <= i + 1; x++) {
-        this.worldGrid.BLOCK[idx(x, z)] = 1;
-      }
-    }
-    const resolvedOwnerToken = owner?.ownerToken ?? (this.coop.isConnected() ? undefined : getOrCreateOwnerToken());
+    const offline = owner?.shared === undefined ? (site ? !site.shared : !this.coop.isConnected()) : !owner.shared;
+    const resolvedOwnerToken = owner?.ownerToken ?? (offline ? getOrCreateOwnerToken() : undefined);
     const resolvedOwnerName = owner?.ownerName ?? builder ?? this.name;
-    const home = this.buildings.makeHouse(i, j, 'S', {
+    const label = `${resolvedOwnerName}'s House`;
+    const suffix = offline && !owner?.id ? crypto.getRandomValues(new Uint32Array(2)).join('-') : undefined;
+    const id = owner?.id ?? (suffix ? `house_${i}_${j}_${suffix}` : `house_${i}_${j}`);
+    const construction = site?.construction;
+    if (!construction) {
+      for (const k of site?.blockedTiles ?? []) this.worldGrid.BLOCK[k] = 0;
+    }
+    const existing = this.buildings.findHouseById(id);
+    if (construction && !existing) {
+      construction.house.id = id;
+      construction.house.ownerToken = resolvedOwnerToken;
+      construction.house.label = label;
+      construction.finish(site?.blockedTiles);
+    }
+    const home = existing ?? construction?.house ?? this.buildings.makeHouse(i, j, 'S', {
+      id,
       roof,
       kind: 'player',
       ownerToken: resolvedOwnerToken,
-      label: `${resolvedOwnerName}'s House`,
+      label,
     });
-    if (!this.coop.isConnected()) {
+    home.shared = !offline;
+    home.canManage = offline ? resolvedOwnerToken === getOrCreateOwnerToken() : owner?.canManage === true;
+    if (offline) {
       saveOfflineHouse({
         id: home.id,
         i,
@@ -657,12 +751,72 @@ export class HeroController {
         ownerName: resolvedOwnerName,
       });
     }
-    this.buildings.doorTiles.push(home.door);
     this.worldGrid.refreshGrid();
     this.onBuildStatusChange?.();
     if (announce) {
       this.toast(builder ? `${builder} finished the house · 100%!` : 'House complete · 100%');
     }
+  }
+
+  public findHouse(id: string): HouseRecord | undefined {
+    return this.buildings.findHouseById(id);
+  }
+
+  public sharedHouses(): HouseRecord[] {
+    return this.buildings.houses.filter((house) => house.shared);
+  }
+
+  public canManageHouse(house: HouseRecord): boolean {
+    return house.kind === 'player' && house.canManage === true &&
+      (!house.shared || this.coop.isConnected()) && this.location === 'village' &&
+      !this.step && this.i === house.door[0] && this.j === house.door[1] &&
+      this.buildings.findHouseById(house.id) === house;
+  }
+
+  public manageHouse(house: HouseRecord, destination?: TileCoord): boolean {
+    if (!this.canManageHouse(house)) {
+      this.toast('Stand at your house entrance to manage it.');
+      return false;
+    }
+    if (destination) {
+      const error = this.housePlacementError(...destination);
+      if (error) {
+        this.toast(error);
+        return false;
+      }
+    }
+    if (house.shared) {
+      this.coop.sendHouseAction(house.id, destination);
+    } else if (destination) {
+      moveOfflineHouse(house.id, ...destination);
+      this.applyHouseChanged(house, destination);
+      this.toast('House moved.');
+    } else {
+      removeOfflineHouse(house.id);
+      this.applyHouseChanged(house);
+      this.toast('House destroyed.');
+    }
+    return true;
+  }
+
+  public applyHouseChanged(house: HouseRecord, destination?: TileCoord): void {
+    if (destination) {
+      this.buildings.moveHouse(house, ...destination);
+      const inside = (i: number, j: number): boolean => Math.abs(i - house.i) <= 1 && Math.abs(j - house.j) <= 1;
+      if (this.location === 'village' && (inside(this.i, this.j) ||
+          inside(this.i + (this.step?.dx ?? 0), this.j + (this.step?.dz ?? 0)))) {
+        this.setSpawnTile(wx(house.door[0]), wz(house.door[1]));
+        this.step = null;
+        this.cancelInteraction();
+        this.path = [];
+      }
+      for (const villager of this.villagers) {
+        if (inside(...villager.tile()) || villager.path.some(([i, j]) => inside(i, j))) villager.react();
+      }
+    } else {
+      this.buildings.removeHouse(house);
+    }
+    this.worldGrid.refreshGrid();
   }
 
   public startInteraction(
@@ -728,12 +882,12 @@ export class HeroController {
     const existing = this.woodDrops.find((d) => d.id === id);
     if (existing) return existing;
     const mesh = this.makeLogPile(Math.min(quantity, 3));
-    const origin = new V3(wx(i), this.grid.groundY(wx(i), wz(j)) + 0.04, wz(j));
+    const origin = new V3(wx(i), this.worldGrid.groundY(wx(i), wz(j)) + 0.04, wz(j));
     mesh.position.copy(origin);
     const drop: WoodDrop = { id, mesh, origin, i, j, quantity, age: 0 };
     mesh.userData.drop = drop;
     this.woodDrops.push(drop);
-    this.scene.add(mesh);
+    this.villageScene.add(mesh);
     return drop;
   }
 
@@ -741,7 +895,7 @@ export class HeroController {
     const index = this.woodDrops.findIndex((d) => d.id === dropId);
     if (index === -1) return null;
     const [drop] = this.woodDrops.splice(index, 1);
-    this.scene.remove(drop.mesh);
+    drop.mesh.removeFromParent();
     if (this.interaction?.kind === 'loot' && this.interaction.target === drop) {
       this.interaction = null;
     }
@@ -1121,7 +1275,12 @@ export class HeroController {
     if (this.location === 'village' && this.worldGrid.gridOverlay) {
       this.worldGrid.gridOverlay.visible = true;
     }
-    if (this.buildingSite) this.buildingSite.mesh.visible = true;
+    const site = this.buildingSite;
+    if (site?.construction) {
+      const progress = this.constructionProgress;
+      site.construction.setProgress(progress);
+      if (!site.shared && progress === 1) this.applyHouseCompletedLocal(site.i, site.j, site.roof);
+    }
     this.shotTime = Math.min(BOW_SHOT_TIME, this.shotTime + dt);
     this.updateArrows(dt);
 

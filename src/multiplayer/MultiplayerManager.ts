@@ -1,3 +1,6 @@
+import type { PlayerRole } from '../auth/types';
+import type { TileCoord } from '../world/WorldGrid';
+import { DEFAULT_HOUSE_ROOF, type HouseRoof } from '../world/HouseConstruction';
 import * as THREE from 'three';
 import type { WorldCoopSnapshot } from '../../server/coopWorld';
 import type { PlayerData } from '../../server/multiplayerServer';
@@ -14,12 +17,14 @@ export interface MultiplayerCallbacks {
   onChatMessage?: (id: string, name: string, text: string) => void;
   onSystemMessage?: (text: string) => void;
   onToast?: (msg: string, ms?: number) => void;
+  onHouseChanged?: (id: string) => void;
   onRoomUpdated?: (houseId: string, layout: RoomLayout) => void;
 }
 
 export class MultiplayerManager {
   public localId: string | null = null;
   public isConnected = false;
+  public role: PlayerRole = 'player';
   public currentLocation = 'village';
   public readonly peers = new Map<string, RemoteTraveler>();
   public readonly rooms = new Map<string, RoomLayout>();
@@ -36,6 +41,7 @@ export class MultiplayerManager {
   private readonly vegetation: WorldVegetation;
   private readonly labelsContainer: HTMLElement;
   private readonly callbacks: MultiplayerCallbacks;
+  private token: string | null;
   private hero!: HeroController;
 
   constructor(opts: {
@@ -43,6 +49,7 @@ export class MultiplayerManager {
     grid: WorldGrid;
     vegetation: WorldVegetation;
     labelsContainer: HTMLElement;
+    token?: string | null;
     callbacks?: MultiplayerCallbacks;
   }) {
     this.scene = opts.scene;
@@ -51,11 +58,16 @@ export class MultiplayerManager {
     this.activeGrid = opts.grid;
     this.vegetation = opts.vegetation;
     this.labelsContainer = opts.labelsContainer;
+    this.token = opts.token ?? null;
     this.callbacks = opts.callbacks ?? {};
   }
 
   public attachHero(hero: HeroController): void {
     this.hero = hero;
+  }
+
+  public setToken(token: string | null): void {
+    this.token = token;
   }
 
   public connect(): void {
@@ -82,7 +94,7 @@ export class MultiplayerManager {
     }
 
     try {
-      this.socket = new WebSocket(wsUrl);
+      this.socket = new WebSocket(this.token ? `${wsUrl}?token=${encodeURIComponent(this.token)}` : wsUrl);
       this.socket.onopen = () => {
         this.isConnected = true;
         this.callbacks.onStatusChange?.(true, this.peers.size + 1);
@@ -97,6 +109,7 @@ export class MultiplayerManager {
       };
       this.socket.onclose = () => {
         this.isConnected = false;
+        this.role = 'player';
         this.hero?.resolveWoodDeposit();
         this.clearPeers();
         this.callbacks.onStatusChange?.(false, 1);
@@ -135,12 +148,29 @@ export class MultiplayerManager {
     this.send({ type: 'wood_loot', dropId });
   }
 
-  public sendBlueprintPlace(i: number, j: number): void {
-    this.send({ type: 'blueprint_place', i, j, ownerToken: getOrCreateOwnerToken() });
+  public sendBlueprintPlace(i: number, j: number, roof: HouseRoof): void {
+    this.send({ type: 'blueprint_place', i, j, roof, ownerToken: getOrCreateOwnerToken() });
   }
 
-  public sendWoodDeposit(amount: number): void {
-    this.send({ type: 'wood_deposit', amount });
+  public sendBlueprintDestroy(id: string): void {
+    this.send({ type: 'blueprint_destroy', id });
+  }
+
+  public speedUpConstruction(): void {
+    const site = this.hero.buildingSite;
+    if (!this.isConnected || this.role !== 'admin' || !site?.shared?.id ||
+        site.completesAt === undefined || site.accelerated) return;
+    this.send({ type: 'construction_speed_up', siteId: site.shared.id });
+  }
+
+  public sendHouseAction(id: string, destination?: TileCoord): void {
+    this.send(destination
+      ? { type: 'house_move', id, i: destination[0], j: destination[1] }
+      : { type: 'house_destroy', id });
+  }
+
+  public sendWoodDeposit(amount: number, siteId?: string): void {
+    this.send({ type: 'wood_deposit', amount, siteId });
   }
 
   public setLocation(location: string, scene: THREE.Scene, grid: NavigationGrid): void {
@@ -188,6 +218,7 @@ export class MultiplayerManager {
       case 'welcome': {
         const isFirstWelcome = this.localId === null;
         this.localId = msg.id;
+        this.role = msg.role === 'admin' ? 'admin' : 'player';
         if (msg.player) {
           if (isFirstWelcome) {
             this.hero.setSpawnTile(msg.player.x, msg.player.z);
@@ -204,7 +235,7 @@ export class MultiplayerManager {
           }
         }
         if (msg.worldState) {
-          this.hydrateWorldState(msg.worldState as WorldCoopSnapshot);
+          this.hydrateWorldState(msg.worldState as WorldCoopSnapshot, msg.serverTime, msg.canDestroyBlueprint === true, new Set<string>(msg.ownedHouseIds));
         }
         this.callbacks.onStatusChange?.(true, this.peers.size + 1);
         break;
@@ -214,7 +245,7 @@ export class MultiplayerManager {
         if (msg.player && msg.player.id !== this.localId) {
           this.spawnPeer(msg.player as PlayerData);
           this.callbacks.onStatusChange?.(true, this.peers.size + 1);
-          this.callbacks.onSystemMessage?.(`${msg.player.name} joined Emberbrook Hollow.`);
+          this.callbacks.onSystemMessage?.(`${msg.player.name} joined Kerajaan.`);
         }
         break;
       }
@@ -285,9 +316,19 @@ export class MultiplayerManager {
         this.hero.applyBlueprintLocal(
           msg.i,
           msg.j,
+          msg.roof ?? DEFAULT_HOUSE_ROOF,
           true,
-          msg.playerId === this.localId ? undefined : msg.playerName
+          msg.playerId === this.localId ? undefined : msg.playerName,
+          { id: msg.id, canDestroy: msg.playerId === this.localId }
         );
+        break;
+      }
+
+      case 'blueprint_destroyed': {
+        const site = this.hero.buildingSite;
+        if (site?.shared && site.shared.id === msg.id) this.hero.removeBlueprint(site);
+        if (msg.drop) this.hero.spawnWoodDrop(msg.drop.id, msg.drop.i, msg.drop.j, msg.drop.quantity);
+        this.callbacks.onToast?.('Blueprint destroyed.');
         break;
       }
 
@@ -299,8 +340,25 @@ export class MultiplayerManager {
           msg.stored,
           msg.accepted,
           true,
-          msg.playerId === this.localId ? undefined : msg.playerName
+          msg.playerId === this.localId ? undefined : msg.playerName,
+          this.localDeadline(msg.completesAt, msg.serverTime)
         );
+        break;
+      }
+
+      case 'role_updated': {
+        this.role = msg.role === 'admin' ? 'admin' : 'player';
+        this.hero.onBuildStatusChange?.();
+        break;
+      }
+
+      case 'construction_accelerated': {
+        const site = this.hero.buildingSite;
+        const deadline = this.localDeadline(msg.completesAt, msg.serverTime);
+        if (site?.shared?.id && site.shared.id === msg.siteId && deadline !== undefined) {
+          this.hero.applyWoodDepositLocal(site.stored, 0, false, undefined, deadline, true);
+        }
+        this.callbacks.onToast?.('Construction is now running at double speed.');
         break;
       }
 
@@ -311,11 +369,24 @@ export class MultiplayerManager {
           msg.roof ?? 'thatch',
           true,
           msg.playerId === this.localId ? undefined : msg.playerName,
-          { ownerToken: msg.ownerToken, ownerName: msg.ownerName }
+          { id: msg.id, ownerToken: msg.ownerToken, ownerName: msg.ownerName, shared: true, canManage: msg.canManage }
         );
         if (msg.room && msg.id) {
           this.rooms.set(msg.id, msg.room as RoomLayout);
         }
+        break;
+      }
+
+      case 'house_moved':
+      case 'house_destroyed': {
+        const house = this.hero.findHouse(msg.id);
+        const moved = msg.type === 'house_moved';
+        if (house?.shared) {
+          this.callbacks.onHouseChanged?.(house.id);
+          this.hero.applyHouseChanged(house, moved ? [msg.i, msg.j] : undefined);
+        }
+        if (!moved) this.rooms.delete(msg.id);
+        this.callbacks.onToast?.(moved ? 'House moved.' : 'House destroyed.');
         break;
       }
 
@@ -328,14 +399,20 @@ export class MultiplayerManager {
       }
 
       case 'action_rejected': {
-        if (msg.action !== 'blueprint_place' && msg.action !== 'room_update') this.hero.resolveWoodDeposit();
+        if (msg.action === 'wood_deposit') this.hero.resolveWoodDeposit();
         if (msg.message) this.callbacks.onToast?.(msg.message, 2500);
         break;
       }
     }
   }
 
-  private hydrateWorldState(snapshot: WorldCoopSnapshot): void {
+  private localDeadline(completesAt?: number, serverTime?: number): number | undefined {
+    return completesAt === undefined || serverTime === undefined
+      ? undefined
+      : Date.now() + completesAt - serverTime;
+  }
+
+  private hydrateWorldState(snapshot: WorldCoopSnapshot, serverTime: number | undefined, canDestroy: boolean, ownedHouses: Set<string>): void {
     for (const [indexStr, hits] of Object.entries(snapshot.treeHits)) {
       const idxNum = Number(indexStr);
       if (hits > 0) this.vegetation.setTreeHitVisual(idxNum, hits);
@@ -343,21 +420,49 @@ export class MultiplayerManager {
     for (const drop of snapshot.woodDrops) {
       this.hero.spawnWoodDrop(drop.id, drop.i, drop.j, drop.quantity);
     }
+    this.rooms.clear();
     if (snapshot.rooms) {
       for (const [houseId, layout] of Object.entries(snapshot.rooms)) {
         this.rooms.set(houseId, layout);
       }
     }
+    const site = snapshot.buildingSite;
+    const current = this.hero.buildingSite;
+    if (current?.shared) {
+      if (site && current.shared.id === site.id) {
+        current.shared.canDestroy = canDestroy;
+      } else {
+        const completedId = current.shared.id
+          ? `house_${current.i}_${current.j}_${current.shared.id}`
+          : `house_${current.i}_${current.j}`;
+        if (!snapshot.completedHouses.some((house) =>
+          house.id === completedId && house.i === current.i && house.j === current.j
+        )) this.hero.removeBlueprint(current);
+      }
+    }
+    const housesById = new Map(snapshot.completedHouses.map((house) => [house.id, house]));
+    for (const house of this.hero.sharedHouses()) {
+      const remote = housesById.get(house.id);
+      if (!remote || remote.i !== house.i || remote.j !== house.j) {
+        this.callbacks.onHouseChanged?.(house.id);
+        this.hero.applyHouseChanged(house);
+      }
+    }
     for (const house of snapshot.completedHouses) {
       this.hero.applyHouseCompletedLocal(house.i, house.j, house.roof, false, undefined, {
+        id: house.id,
         ownerToken: house.ownerToken,
         ownerName: house.ownerName,
+        shared: true,
+        canManage: ownedHouses.has(house.id),
       });
     }
-    if (snapshot.buildingSite) {
-      this.hero.applyBlueprintLocal(snapshot.buildingSite.i, snapshot.buildingSite.j, false);
-      if (snapshot.buildingSite.stored > 0) {
-        this.hero.applyWoodDepositLocal(snapshot.buildingSite.stored, snapshot.buildingSite.stored, false);
+    if (site) {
+      this.hero.applyBlueprintLocal(site.i, site.j, site.roof, false, undefined, { id: site.id, canDestroy });
+      if (site.stored > 0) {
+        this.hero.applyWoodDepositLocal(
+          site.stored, site.stored, false, undefined, this.localDeadline(site.completesAt, serverTime), site.accelerated
+        );
       }
     }
   }

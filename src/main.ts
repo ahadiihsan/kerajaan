@@ -22,12 +22,27 @@ import { HeroController } from './entities/HeroController';
 import { MultiplayerManager } from './multiplayer/MultiplayerManager';
 import { HUD } from './ui/HUD';
 import { RoomEditorHUD } from './ui/RoomEditorHUD';
+import { AuthGate } from './auth/AuthGate';
+import { authStore } from './auth/authStore';
+import type { AuthSession } from './auth/types';
 
 function bootstrap(): void {
   const canvas = document.getElementById('c') as HTMLCanvasElement | null;
   const labelsContainer = document.getElementById('worldLabels');
   if (!canvas || !labelsContainer) return;
 
+  const sessionReady = new Promise<AuthSession>((resolve) => {
+    const gate = new AuthGate((session) => {
+      resolve(session);
+    });
+    // Backfill the stored identity (e.g. username) from the server, then reveal the gate.
+    void authStore.refresh().finally(() => gate.show());
+  });
+
+  startWorld(canvas, labelsContainer, sessionReady);
+}
+
+function startWorld(canvas: HTMLCanvasElement, labelsContainer: HTMLElement, sessionReady: Promise<AuthSession>): void {
   // Deterministic seed for all world textures, terrain, buildings, vegetation, and initial villagers
   resetWorldSeed(20261019);
 
@@ -72,7 +87,7 @@ function bootstrap(): void {
   });
 
   // Wire MultiplayerManager + HeroController + RoomScene + HUD
-  let hud!: HUD;
+  let hud: HUD | undefined;
   const roomScene = new RoomScene(TX);
   let activeHouse: HouseRecord | null = null;
   let mapTransitioning = false;
@@ -92,6 +107,8 @@ function bootstrap(): void {
           offlineHydrated = true;
           for (const h of loadOfflineHouses()) {
             hero.applyHouseCompletedLocal(h.i, h.j, h.roof, false, h.ownerName, {
+              id: h.id,
+              shared: false,
               ownerToken: h.ownerToken,
               ownerName: h.ownerName,
             });
@@ -101,6 +118,9 @@ function bootstrap(): void {
       onChatMessage: (_id, name, text) => hud?.appendChatMessage(name, text),
       onSystemMessage: (text) => hud?.appendChatMessage('System', text, true),
       onToast: (msg, ms) => hud?.toast(msg, ms),
+      onHouseChanged: (houseId) => {
+        if (activeHouse?.id === houseId) exitHouse();
+      },
       onRoomUpdated: (houseId, layout) => {
         if (activeHouse?.id === houseId) {
           roomScene.loadLayout(layout);
@@ -127,8 +147,10 @@ function bootstrap(): void {
       isConnected: () => multiplayer.isConnected,
       sendTreeHit: (idx) => multiplayer.sendTreeHit(idx),
       sendWoodLoot: (id) => multiplayer.sendWoodLoot(id),
-      sendBlueprintPlace: (i, j) => multiplayer.sendBlueprintPlace(i, j),
-      sendWoodDeposit: (amt) => multiplayer.sendWoodDeposit(amt),
+      sendBlueprintPlace: (i, j, roof) => multiplayer.sendBlueprintPlace(i, j, roof),
+      sendWoodDeposit: (amount, siteId) => multiplayer.sendWoodDeposit(amount, siteId),
+      sendBlueprintDestroy: (id) => multiplayer.sendBlueprintDestroy(id),
+      sendHouseAction: (id, destination) => multiplayer.sendHouseAction(id, destination),
     },
   });
   multiplayer.attachHero(hero);
@@ -146,7 +168,7 @@ function bootstrap(): void {
 
   const resolveRoomLayout = (house: HouseRecord): RoomLayout => {
     if (house.kind === 'npc') return getNpcRoomLayout(house.id);
-    if (multiplayer.isConnected) {
+    if (house.shared) {
       return (
         multiplayer.getRoomLayout(house.id) ??
         createDefaultRoomLayout(house.id, house.ownerToken)
@@ -156,7 +178,8 @@ function bootstrap(): void {
   };
 
   const exitHouse = (): void => {
-    if (!activeHouse || mapTransitioning) return;
+    const roomHud = hud;
+    if (!roomHud || !activeHouse || mapTransitioning) return;
     const saved = savedVillageState;
     const door = activeHouse.door;
     void runFadeTransition(() => {
@@ -174,14 +197,15 @@ function bootstrap(): void {
         engine.cam.target.copy(saved.cam.target);
         engine.goal.target.copy(saved.cam.target);
       }
-      hud.followHero = true;
-      hud.focusHero();
+      roomHud.followHero = true;
+      roomHud.focusHero();
       savedVillageState = null;
     });
   };
 
   const enterHouse = (house: HouseRecord): void => {
-    if (activeHouse || mapTransitioning) return;
+    const roomHud = hud;
+    if (!roomHud || activeHouse || mapTransitioning || buildings.findHouseById(house.id) !== house) return;
     const layout = resolveRoomLayout(house);
     const ownerToken = getOrCreateOwnerToken();
     const isOwner = house.kind === 'player' && (!house.ownerToken || house.ownerToken === ownerToken);
@@ -199,6 +223,9 @@ function bootstrap(): void {
     };
 
     void runFadeTransition(() => {
+      if (buildings.findHouseById(house.id) !== house) return;
+      savedVillageState!.i = house.door[0];
+      savedVillageState!.j = house.door[1];
       activeHouse = house;
       roomScene.loadLayout(layout);
       const [doorI, doorJ] = ROOM_CONFIG.doorTile;
@@ -206,8 +233,8 @@ function bootstrap(): void {
       hero.setActiveMap(roomScene.scene, roomScene.grid, { i: doorI, j: doorJ, facingDX: 0, facingDZ: -1 }, roomLoc);
       engine.setActiveScene(roomScene.scene);
       multiplayer.setLocation(roomLoc, roomScene.scene, roomScene.grid);
-      hud.select(null);
-      hud.followHero = true;
+      roomHud.select(null);
+      roomHud.followHero = true;
       engine.cam.yaw = engine.goal.yaw = 0.48;
       engine.cam.pitch = engine.goal.pitch = 0.72;
       engine.cam.dist = engine.goal.dist = 13.5;
@@ -221,7 +248,7 @@ function bootstrap(): void {
     roomScene,
     toast: (msg, ms) => hud?.toast(msg, ms),
     onCommitLayout: (nextLayout) => {
-      if (multiplayer.isConnected) {
+      if (activeHouse?.shared) {
         multiplayer.rooms.set(nextLayout.houseId, nextLayout);
         multiplayer.sendRoomUpdate(nextLayout.houseId, getOrCreateOwnerToken(), nextLayout);
       } else {
@@ -236,26 +263,6 @@ function bootstrap(): void {
   engine.cam.target.set(hero.x, grid.groundY(hero.x, hero.z) + 0.75, hero.z);
   engine.goal.target.copy(engine.cam.target);
 
-  hud = new HUD({
-    engine,
-    grid,
-    buildings,
-    vegetation,
-    wildlife,
-    mapSurfaces,
-    TX,
-    fxNorm: particles.fxNorm,
-    audio,
-    dragon,
-    villagers,
-    hero,
-    multiplayer,
-    roomScene,
-    roomEditor,
-    onEnterHouse: enterHouse,
-    onExitRoom: exitHouse,
-  });
-
   const onResize = () =>
     engine.resize((pr) => {
       particles.fxAdd.mat.uniforms.pr.value =
@@ -268,7 +275,36 @@ function bootstrap(): void {
 
   // World generation complete — switch to runtime randomness
   enableRuntimeRandom();
-  multiplayer.connect();
+  void sessionReady.then((session) => {
+    hero.name = session.identity.name;
+    multiplayer.setToken(session.token);
+    multiplayer.connect();
+    hud = new HUD({
+      engine,
+      grid,
+      buildings,
+      vegetation,
+      wildlife,
+      mapSurfaces,
+      TX,
+      fxNorm: particles.fxNorm,
+      audio,
+      dragon,
+      villagers,
+      hero,
+      multiplayer,
+      roomScene,
+      roomEditor,
+      onEnterHouse: enterHouse,
+      onExitRoom: exitHouse,
+      identity: session.identity,
+      onRename: async (name) => (await authStore.rename(name)).identity,
+      onSignOut: async () => {
+        await authStore.logout();
+        window.location.reload();
+      },
+    });
+  });
 
   let last = performance.now();
   function frame(now: number): void {
@@ -280,7 +316,7 @@ function bootstrap(): void {
 
     engine.updateTweens(real);
     if (world.flow) world.time = (world.time + dt * 0.08) % 24;
-    if (world.raid && (world.raidT += dt) > 34) hud.endRaid();
+    if (hud && world.raid && (world.raidT += dt) > 34) hud.endRaid();
 
     env.applyEnvironment(dt, engine.scene, buildings, MAT, audio);
     tempTint.copy(env.tint);
@@ -292,10 +328,10 @@ function bootstrap(): void {
     const inRoom = activeHouse !== null;
     const activeGrid = inRoom ? roomScene.grid : grid;
     engine.updateCamera(dt, {
-      followHero: hud.followHero,
-      followSelected: !inRoom && hud.follow,
+      followHero: hud?.followHero ?? true,
+      followSelected: !inRoom && (hud?.follow ?? false),
       heroPos: { x: hero.x, y: activeGrid.groundY(hero.x, hero.z), z: hero.z },
-      selectedPos: !inRoom && hud.selected
+      selectedPos: !inRoom && hud?.selected
         ? {
             x: hud.selected.x,
             y: grid.groundY(hud.selected.x, hud.selected.z),
@@ -315,7 +351,7 @@ function bootstrap(): void {
       for (const peer of multiplayer.peers.values()) {
         peer.mat.color.setHex(0xffffff);
       }
-      hud.selRing.visible = hud.selArrow.visible = false;
+      if (hud) hud.selRing.visible = hud.selArrow.visible = false;
     } else {
       for (const v of villagers) {
         v.update(dt);
@@ -355,7 +391,7 @@ function bootstrap(): void {
         bolt: env.bolt,
       });
 
-      if (hud.selected && !hud.selected.hidden) {
+      if (hud?.selected && !hud.selected.hidden) {
         const y = grid.groundY(hud.selected.x, hud.selected.z);
         hud.selRing.visible = hud.selArrow.visible = true;
         hud.selRing.position.set(hud.selected.x, y + 0.04, hud.selected.z);
@@ -365,14 +401,14 @@ function bootstrap(): void {
           y + 1.5 * hud.selected.sc + 0.45 + Math.sin(world.T * 5) * 0.08,
           hud.selected.z
         );
-      } else {
+      } else if (hud) {
         hud.selRing.visible = hud.selArrow.visible = false;
       }
     }
 
-    hud.updateUI(dt);
+    hud?.updateUI(dt);
     engine.render();
-    hud.updateNameLabels(now);
+    hud?.updateNameLabels(now);
   }
 
   requestAnimationFrame(frame);
