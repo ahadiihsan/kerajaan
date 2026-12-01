@@ -205,3 +205,40 @@ button.itemSlot,.slotAction{cursor:pointer}
 #caughtFish span{display:block;font-size:13px;margin-top:3px}
 @keyframes catchBubbleIn{from{opacity:0;transform:translate(-50%,calc(-100% + 8px))}to{opacity:1;transform:translate(-50%,-100%)}}
 @media(prefers-reduced-motion:reduce){#caughtFish:not([hidden]){animation:none}}
+
+#mapFade{position:fixed;inset:0;background:#100c0a;opacity:0;pointer-events:none;z-index:20;transition:opacity .2s ease}
+#mapFade.active{opacity:1}
+
+#doorPrompt{position:fixed;left:50%;bottom:130px;transform:translateX(-50%);z-index:7;padding:8px 16px;font-size:13px;font-weight:600;color:#ffe6aa;border-color:#d8a359}
+#doorPrompt.hide{display:none}
+
+#roomBar{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:7;display:flex;align-items:center;gap:10px;padding:8px 14px}
+#roomBar.hide{display:none}
+#roomTitle{font-weight:700;font-size:14px;color:#ffe6aa;margin-right:4px}
+
+#roomEditor{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:8;width:min(680px,calc(100vw - 24px));padding:10px 12px;display:flex;flex-direction:column;gap:8px;color:#f4e6cc}
+#roomEditor.hide{display:none}
+.roomEditorHeader{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+#roomTabs{display:flex;flex-wrap:wrap;gap:4px}
+.roomTab[aria-selected="true"]{background:#b97a3e;color:#fff6dc;border-color:#ffd387}
+.roomEditorTools{display:flex;gap:6px}
+.roomCatalogGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:6px;max-height:132px;overflow-y:auto;padding:2px}
+.roomCatalogBtn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:56px;padding:6px 8px;font-size:12px;text-align:center}
+.roomCatalogBtn.active{background:#b97a3e;color:#fff6dc;border-color:#ffd387}
+.roomCatalogBtn img{width:28px;height:28px;object-fit:contain;image-rendering:pixelated}
+.roomCatalogBtn img.roomCatalogThumb{width:44px;height:44px;image-rendering:auto}
+.roomCatalogSwatch{width:22px;height:22px;border-radius:4px;border:2px solid #f4e6cc80}
+.roomSelectionBar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-top:6px;border-top:1px solid #8a623c}
+.roomSelectionBar.hide{display:none}
+#roomSelectedLabel{font-size:12px;color:#ffe6aa;margin-right:auto}
+
+#importSpriteDialog{color:#f4e6cc;width:min(420px,calc(100vw - 24px));padding:14px}
+#importSpriteForm{display:flex;flex-direction:column;gap:10px}
+#importSpriteForm header{display:flex;align-items:center;justify-content:space-between}
+#importSpriteForm h2{margin:0;font-size:16px;color:#ffe6aa}
+.spritePreviewRow{display:flex;gap:12px;align-items:flex-start}
+#spritePreviewImg{width:64px;height:64px;object-fit:contain;image-rendering:pixelated;background:#2b1e16;border:2px solid #8b5f39;border-radius:4px;flex-shrink:0}
+.spriteFieldsCol{flex:1;display:flex;flex-direction:column;gap:8px}
+.spriteField{display:flex;flex-direction:column;gap:4px;font-size:12px}
+.spriteField input,.spriteField select{background:#2d2018;color:#f6e8cb;border:1px solid #8b5f39;border-radius:4px;padding:6px 8px;font-size:13px}
+.spriteDialogActions{display:flex;justify-content:flex-end}

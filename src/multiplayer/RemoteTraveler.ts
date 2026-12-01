@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { PlayerData } from '../../server/multiplayerServer';
 import { characterSprite } from '../entities/Sprites';
 import { TRAVELER_FRAME_COUNT } from '../entities/TravelerFrames';
-import type { WorldGrid } from '../world/WorldGrid';
+import type { NavigationGrid } from '../world/NavigationGrid';
 
 export class RemoteTraveler {
   public readonly id: string;
@@ -15,6 +15,7 @@ export class RemoteTraveler {
   public frame: number;
   public crouch: number;
   public swing: number;
+  public location: string;
 
   public readonly sheet: HTMLCanvasElement;
   public readonly tex: THREE.CanvasTexture;
@@ -35,6 +36,7 @@ export class RemoteTraveler {
     this.frame = data.frame ?? 0;
     this.crouch = data.crouch ?? 0;
     this.swing = data.swing ?? 0;
+    this.location = data.location ?? 'village';
 
     const sprite = characterSprite(
       scene,
@@ -83,11 +85,16 @@ export class RemoteTraveler {
     this.frame = data.frame ?? 0;
     this.crouch = data.crouch ?? 0;
     this.swing = data.swing ?? 0;
+    if (data.location) this.location = data.location;
     if (data.name && data.name !== this.name) this.setName(data.name);
   }
 
-  public update(dt: number, camYaw: number, grid: WorldGrid): void {
-    this.mesh.visible = true;
+  public update(dt: number, camYaw: number, grid: NavigationGrid, visible = true): void {
+    this.mesh.visible = visible;
+    if (!visible) {
+      this.labelEl.classList.add('hide');
+      return;
+    }
     const blend = Math.min(1, dt * 14);
     this.x += (this.targetX - this.x) * blend;
     this.z += (this.targetZ - this.z) * blend;
@@ -103,7 +110,14 @@ export class RemoteTraveler {
     this.bubbleEl.classList.toggle('hide', now >= this.bubbleUntil);
   }
 
+  public attachToScene(scene: THREE.Scene): void {
+    if (this.mesh.parent !== scene) {
+      scene.add(this.mesh);
+    }
+  }
+
   public destroy(scene: THREE.Scene): void {
+    this.mesh.parent?.remove(this.mesh);
     scene.remove(this.mesh);
     this.tex.dispose();
     this.mat.dispose();

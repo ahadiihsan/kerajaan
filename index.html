@@ -146,6 +146,80 @@
   <div><strong id="caughtFishName"></strong><span id="caughtFishDetails"></span></div>
 </div>
 <div id="toast" class="panel" role="status"></div>
+<div id="mapFade" aria-hidden="true"></div>
+
+<button id="doorPrompt" class="btn panel hide" type="button"></button>
+
+<div id="roomBar" class="panel hide" role="region" aria-label="Room controls">
+  <span id="roomTitle"></span>
+  <button id="decorateBtn" class="btn" type="button" hidden>Decorate</button>
+  <button id="exitRoomBtn" class="btn" type="button">Exit House</button>
+</div>
+
+<aside id="roomEditor" class="woodFrame hide" aria-label="Room decorator">
+  <div class="roomEditorHeader">
+    <div id="roomTabs" role="tablist" aria-label="Decorator categories">
+      <button class="btn roomTab" data-tab="furniture" aria-selected="true" type="button">Furniture</button>
+      <button class="btn roomTab" data-tab="tabletop" aria-selected="false" type="button">Tabletop</button>
+      <button class="btn roomTab" data-tab="decor" aria-selected="false" type="button">Decor</button>
+      <button class="btn roomTab" data-tab="style" aria-selected="false" type="button">Style</button>
+      <button class="btn roomTab" data-tab="custom" aria-selected="false" type="button">2.5D Sprites</button>
+    </div>
+    <div class="roomEditorTools">
+      <button id="rotateBrushBtn" class="btn" type="button" title="Rotate (R)">↻ Rotate</button>
+      <button id="closeEditorBtn" class="btn" type="button">Done</button>
+    </div>
+  </div>
+  <div id="roomCatalogGrid" class="roomCatalogGrid"></div>
+  <div id="roomSelectionBar" class="roomSelectionBar hide">
+    <span id="roomSelectedLabel">Selected item</span>
+    <button id="moveSelectedBtn" class="btn" type="button">Move</button>
+    <button id="rotateSelectedBtn" class="btn" type="button">Rotate (R)</button>
+    <button id="removeSelectedBtn" class="btn danger" type="button">Remove (Del)</button>
+  </div>
+</aside>
+
+<dialog id="importSpriteDialog" class="woodFrame" aria-labelledby="importSpriteTitle">
+  <form id="importSpriteForm">
+    <header>
+      <h2 id="importSpriteTitle">Import 2.5D Sprite</h2>
+      <button class="btn" type="button" id="cancelImportSprite">Close</button>
+    </header>
+    <label class="spriteField">
+      <span>Image (PNG / WebP / GIF)</span>
+      <input id="spriteFileInput" type="file" accept="image/png,image/webp,image/gif,image/jpeg" required>
+    </label>
+    <div class="spritePreviewRow">
+      <img id="spritePreviewImg" alt="Sprite preview" hidden>
+      <div class="spriteFieldsCol">
+        <label class="spriteField">
+          <span>Name</span>
+          <input id="spriteNameInput" type="text" maxlength="32" placeholder="My Desk Toy" required>
+        </label>
+        <label class="spriteField">
+          <span>Placement</span>
+          <select id="spritePlacementInput">
+            <option value="tabletop">Tabletop Prop (fits on tables)</option>
+            <option value="floor_solid">Floor Prop (solid)</option>
+            <option value="floor_walkable">Floor Rug / Mat (walkable)</option>
+            <option value="wall">Wall Art</option>
+          </select>
+        </label>
+        <label class="spriteField">
+          <span>Scale</span>
+          <select id="spriteScaleInput">
+            <option value="0.7">Small (0.7×)</option>
+            <option value="1" selected>Medium (1.0×)</option>
+            <option value="1.4">Large (1.4×)</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div class="spriteDialogActions">
+      <button class="btn" type="submit">Import &amp; Use</button>
+    </div>
+  </form>
+</dialog>
 
 <script type="module" src="/src/main.ts"></script>
 </body>

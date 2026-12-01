@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import type { WorldCoopSnapshot } from '../../server/coopWorld';
 import type { PlayerData } from '../../server/multiplayerServer';
 import type { HeroController } from '../entities/HeroController';
+import type { NavigationGrid } from '../world/NavigationGrid';
+import { getOrCreateOwnerToken } from '../world/LocalRoomStorage';
+import type { RoomLayout } from '../world/RoomTypes';
 import type { WorldVegetation } from '../world/Vegetation';
 import type { WorldGrid } from '../world/WorldGrid';
 import { RemoteTraveler } from './RemoteTraveler';
@@ -11,12 +14,15 @@ export interface MultiplayerCallbacks {
   onChatMessage?: (id: string, name: string, text: string) => void;
   onSystemMessage?: (text: string) => void;
   onToast?: (msg: string, ms?: number) => void;
+  onRoomUpdated?: (houseId: string, layout: RoomLayout) => void;
 }
 
 export class MultiplayerManager {
   public localId: string | null = null;
   public isConnected = false;
+  public currentLocation = 'village';
   public readonly peers = new Map<string, RemoteTraveler>();
+  public readonly rooms = new Map<string, RoomLayout>();
 
   private socket: WebSocket | null = null;
   private lastSendAt = 0;
@@ -25,6 +31,8 @@ export class MultiplayerManager {
 
   private readonly scene: THREE.Scene;
   private readonly grid: WorldGrid;
+  private activeScene: THREE.Scene;
+  private activeGrid: NavigationGrid;
   private readonly vegetation: WorldVegetation;
   private readonly labelsContainer: HTMLElement;
   private readonly callbacks: MultiplayerCallbacks;
@@ -39,6 +47,8 @@ export class MultiplayerManager {
   }) {
     this.scene = opts.scene;
     this.grid = opts.grid;
+    this.activeScene = opts.scene;
+    this.activeGrid = opts.grid;
     this.vegetation = opts.vegetation;
     this.labelsContainer = opts.labelsContainer;
     this.callbacks = opts.callbacks ?? {};
@@ -126,16 +136,33 @@ export class MultiplayerManager {
   }
 
   public sendBlueprintPlace(i: number, j: number): void {
-    this.send({ type: 'blueprint_place', i, j });
+    this.send({ type: 'blueprint_place', i, j, ownerToken: getOrCreateOwnerToken() });
   }
 
   public sendWoodDeposit(amount: number): void {
     this.send({ type: 'wood_deposit', amount });
   }
 
+  public setLocation(location: string, scene: THREE.Scene, grid: NavigationGrid): void {
+    this.currentLocation = location;
+    this.activeScene = scene;
+    this.activeGrid = grid;
+    this.send({ type: 'set_location', location });
+  }
+
+  public sendRoomUpdate(houseId: string, ownerToken: string, layout: RoomLayout): void {
+    this.send({ type: 'room_update', houseId, ownerToken, layout });
+  }
+
+  public getRoomLayout(houseId: string): RoomLayout | undefined {
+    return this.rooms.get(houseId);
+  }
+
   public update(dt: number, camYaw: number): void {
     for (const peer of this.peers.values()) {
-      peer.update(dt, camYaw, this.grid);
+      const visible = peer.location === this.currentLocation;
+      if (visible) peer.attachToScene(this.activeScene);
+      peer.update(dt, camYaw, this.activeGrid, visible);
     }
 
     if (this.isConnected && this.hero) {
@@ -150,6 +177,7 @@ export class MultiplayerManager {
           frame: this.hero.frame,
           crouch: this.hero.crouch,
           swing: this.hero.swing,
+          location: this.currentLocation,
         });
       }
     }
@@ -282,13 +310,25 @@ export class MultiplayerManager {
           msg.j,
           msg.roof ?? 'thatch',
           true,
-          msg.playerId === this.localId ? undefined : msg.playerName
+          msg.playerId === this.localId ? undefined : msg.playerName,
+          { ownerToken: msg.ownerToken, ownerName: msg.ownerName }
         );
+        if (msg.room && msg.id) {
+          this.rooms.set(msg.id, msg.room as RoomLayout);
+        }
+        break;
+      }
+
+      case 'room_updated': {
+        if (msg.houseId && msg.layout) {
+          this.rooms.set(msg.houseId, msg.layout as RoomLayout);
+          this.callbacks.onRoomUpdated?.(msg.houseId, msg.layout as RoomLayout);
+        }
         break;
       }
 
       case 'action_rejected': {
-        if (msg.action !== 'blueprint_place') this.hero.resolveWoodDeposit();
+        if (msg.action !== 'blueprint_place' && msg.action !== 'room_update') this.hero.resolveWoodDeposit();
         if (msg.message) this.callbacks.onToast?.(msg.message, 2500);
         break;
       }
@@ -303,8 +343,16 @@ export class MultiplayerManager {
     for (const drop of snapshot.woodDrops) {
       this.hero.spawnWoodDrop(drop.id, drop.i, drop.j, drop.quantity);
     }
+    if (snapshot.rooms) {
+      for (const [houseId, layout] of Object.entries(snapshot.rooms)) {
+        this.rooms.set(houseId, layout);
+      }
+    }
     for (const house of snapshot.completedHouses) {
-      this.hero.applyHouseCompletedLocal(house.i, house.j, house.roof, false);
+      this.hero.applyHouseCompletedLocal(house.i, house.j, house.roof, false, undefined, {
+        ownerToken: house.ownerToken,
+        ownerName: house.ownerName,
+      });
     }
     if (snapshot.buildingSite) {
       this.hero.applyBlueprintLocal(snapshot.buildingSite.i, snapshot.buildingSite.j, false);
@@ -316,7 +364,7 @@ export class MultiplayerManager {
 
   private spawnPeer(data: PlayerData): void {
     if (this.peers.has(data.id)) return;
-    const peer = new RemoteTraveler(data, this.scene, this.labelsContainer);
+    const peer = new RemoteTraveler(data, this.activeScene, this.labelsContainer);
     this.peers.set(data.id, peer);
   }
 

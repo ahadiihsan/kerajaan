@@ -22,6 +22,7 @@ export class Engine {
   public readonly canvas: HTMLCanvasElement;
   public readonly renderer: THREE.WebGLRenderer;
   public readonly scene: THREE.Scene;
+  public activeScene: THREE.Scene;
   public readonly camera: THREE.PerspectiveCamera;
   public readonly camRight = new V3(1, 0, 0);
   public readonly dbs = new THREE.Vector2();
@@ -47,6 +48,7 @@ export class Engine {
 
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.Fog(0x9fb8d8, 90, 220);
+    this.activeScene = this.scene;
 
     this.camera = new THREE.PerspectiveCamera(30, 1, 0.5, 1400);
     this.cam = { yaw: 0.62, pitch: 0.66, dist: 23, fov: 30, target: initialTarget.clone() };
@@ -61,6 +63,10 @@ export class Engine {
     this.camera.updateProjectionMatrix();
 
     this.post = this.createPostProcess(tint);
+  }
+
+  public setActiveScene(scene: THREE.Scene): void {
+    this.activeScene = scene;
   }
 
   private createPostProcess(tint: THREE.Vector3) {
@@ -133,8 +139,9 @@ export class Engine {
         }
       },
       render: () => {
+        const isVillage = this.activeScene === this.scene;
         this.renderer.setRenderTarget(rtA);
-        this.renderer.render(this.scene, this.camera);
+        this.renderer.render(this.activeScene, this.camera);
         for (const m of [blur, fin]) {
           m.uniforms.focus.value = world.focus;
           m.uniforms.strength.value = world.tilt;
@@ -146,10 +153,10 @@ export class Engine {
         this.renderer.render(sc, oc);
         fin.uniforms.tDiffuse.value = rtB.texture;
         fin.uniforms.dir.value.set(0, 1);
-        fin.uniforms.flash.value = world.flash * 0.35;
-        fin.uniforms.raid.value = world.raidAmt;
+        fin.uniforms.flash.value = isVillage ? world.flash * 0.35 : 0;
+        fin.uniforms.raid.value = isVillage ? world.raidAmt : 0;
         fin.uniforms.time.value = world.T % 100;
-        fin.uniforms.sat.value = 1.2 - 0.38 * world.storm;
+        fin.uniforms.sat.value = isVillage ? 1.2 - 0.38 * world.storm : 1.15;
         quad.material = fin;
         this.renderer.setRenderTarget(null);
         this.renderer.render(sc, oc);

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clamp, pick, V3 } from '../utils/math';
+import type { NavigationGrid } from './NavigationGrid';
 
 export const TOWN_SIZE = 44;
 export const N = 72;
@@ -68,7 +69,9 @@ export const NB: TileCoord[] = [
   [-1, -1],
 ];
 
-export class WorldGrid {
+export class WorldGrid implements NavigationGrid {
+  public readonly width = N;
+  public readonly height = N;
   public readonly H = new Int8Array(N * N);
   public readonly TYPE = new Uint8Array(N * N);
   public readonly BLOCK = new Uint8Array(N * N);
@@ -76,6 +79,11 @@ export class WorldGrid {
   public readonly reach = new Uint8Array(N * N);
   public readonly reachList: TileCoord[] = [];
   public gridOverlay: THREE.LineSegments | null = null;
+
+  public readonly wx = wx;
+  public readonly wz = wz;
+  public readonly ti = ti;
+  public readonly tj = tj;
 
   constructor() {
     this.initTerrainGrid();

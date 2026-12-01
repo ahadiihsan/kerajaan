@@ -2,6 +2,8 @@ import { FISH } from '../core/Fishing';
 import * as THREE from 'three';
 import { clamp, lerp, R, V3 } from '../utils/math';
 import { idx, inGrid, N, T, TH, ti, tj, WATER_Y, WorldGrid, wx, wz, type TileCoord } from '../world/WorldGrid';
+import type { NavigationGrid } from '../world/NavigationGrid';
+import { getOrCreateOwnerToken, saveOfflineHouse } from '../world/LocalRoomStorage';
 import type { SharedMaterials, ProceduralTextures } from '../world/Textures';
 import type { WorldBuildings } from '../world/Buildings';
 import type { WorldVegetation } from '../world/Vegetation';
@@ -139,9 +141,13 @@ export class HeroController {
   public readonly woodDrops: WoodDrop[] = [];
   public readonly meatDrops: MeatDrop[] = [];
   public interaction: HeroInteraction | null = null;
+  public location = 'village';
+  public pendingArrival: (() => void) | null = null;
 
-  private readonly scene: THREE.Scene;
-  private readonly grid: WorldGrid;
+  private readonly villageScene: THREE.Scene;
+  private readonly worldGrid: WorldGrid;
+  private scene: THREE.Scene;
+  private grid: NavigationGrid;
   private readonly buildings: WorldBuildings;
   private readonly vegetation: WorldVegetation;
   private readonly wildlife?: WorldWildlife;
@@ -190,6 +196,8 @@ export class HeroController {
     coop: HeroCoopBridge;
     palette?: TravelerPalette;
   }) {
+    this.villageScene = opts.scene;
+    this.worldGrid = opts.grid;
     this.scene = opts.scene;
     this.grid = opts.grid;
     this.buildings = opts.buildings;
@@ -254,18 +262,50 @@ export class HeroController {
     this.path = [];
   }
 
+  public setActiveMap(
+    scene: THREE.Scene,
+    grid: NavigationGrid,
+    spawn: { i: number; j: number; facingDX?: number; facingDZ?: number },
+    location = 'village'
+  ): void {
+    this.setRodMode(false);
+    this.setAxeMode(false);
+    this.setBowMode(false);
+    this.setBlueprintMode(false);
+    this.setCarryItem(null);
+    this.cancelInteraction();
+    this.clearMovement();
+    this.path = [];
+    this.step = null;
+    this.pendingArrival = null;
+
+    this.scene = scene;
+    this.grid = grid;
+    this.location = location;
+
+    scene.add(this.mesh, this.marker);
+
+    this.i = spawn.i;
+    this.j = spawn.j;
+    this.x = grid.wx(spawn.i);
+    this.z = grid.wz(spawn.j);
+  }
+
   public canFish(): boolean {
-    if (!this.rodEquipped || this.step) return false;
+    if ((this.location && this.location !== 'village') || !this.rodEquipped || this.step) return false;
+    const wg = this.worldGrid ?? (this.grid as WorldGrid);
+    if (!('TYPE' in wg)) return false;
     return HERO_NEIGHBORS.some(([dx, dz]) => {
       const i = this.i + dx;
       const j = this.j + dz;
-      return inGrid(i, j) && this.grid.TYPE[idx(i, j)] === T.RIVER;
+      return inGrid(i, j) && wg.TYPE[idx(i, j)] === T.RIVER;
     });
   }
 
   public clearMovement(): void {
     this.heldMoves.clear();
     this.queuedMove = null;
+    this.pendingArrival = null;
   }
 
   public setRodMode(active: boolean): void {
@@ -346,7 +386,15 @@ export class HeroController {
     return shortest;
   }
 
-  public walkToMapTile(i: number, j: number): void {
+  public walkToMapTile(i: number, j: number, onArrive?: () => void): void {
+    if (this.i === i && this.j === j && !this.step) {
+      this.clearMovement();
+      this.cancelInteraction();
+      this.path = [];
+      this.focusHero();
+      onArrive?.();
+      return;
+    }
     const path = this.routeToTile(i, j);
     if (!path) {
       this.toast('That tile is unreachable.', 1500);
@@ -355,6 +403,7 @@ export class HeroController {
     this.clearMovement();
     this.cancelInteraction();
     this.path = path;
+    this.pendingArrival = onArrive ?? null;
     this.focusHero();
   }
 
@@ -368,16 +417,16 @@ export class HeroController {
       return;
     }
     const inside = (x: number, z: number) => Math.abs(x - i) <= 1 && Math.abs(z - j) <= 1;
-    const level = this.grid.H[idx(i, j)];
+    const level = this.worldGrid.H[idx(i, j)];
     const footprint: number[] = [];
     for (let z = j - 1; z <= j + 1; z++) {
       for (let x = i - 1; x <= i + 1; x++) {
         const k = idx(x, z);
         if (
-          !this.grid.walkable(x, z) ||
-          (this.grid.TYPE[k] !== T.GRASS && this.grid.TYPE[k] !== T.FIELD) ||
-          this.grid.stairs.has(k) ||
-          this.grid.H[k] !== level ||
+          !this.worldGrid.walkable(x, z) ||
+          (this.worldGrid.TYPE[k] !== T.GRASS && this.worldGrid.TYPE[k] !== T.FIELD) ||
+          this.worldGrid.stairs.has(k) ||
+          this.worldGrid.H[k] !== level ||
           this.buildings.nearDoor(x, z)
         ) {
           this.toast('Choose nine clear grass or field tiles on the same level.');
@@ -388,9 +437,9 @@ export class HeroController {
     }
     const entranceJ = j + 2;
     if (
-      !this.grid.walkable(i, entranceJ) ||
-      this.grid.stairs.has(idx(i, entranceJ)) ||
-      this.grid.baseLv(idx(i, entranceJ)) !== level ||
+      !this.worldGrid.walkable(i, entranceJ) ||
+      this.worldGrid.stairs.has(idx(i, entranceJ)) ||
+      this.worldGrid.baseLv(idx(i, entranceJ)) !== level ||
       inside(this.i, this.j) ||
       inside(this.i + (this.step?.dx ?? 0), this.j + (this.step?.dz ?? 0)) ||
       this.villagers.some((v) => !v.hidden && inside(...v.tile())) ||
@@ -400,15 +449,15 @@ export class HeroController {
       return;
     }
 
-    for (const k of footprint) this.grid.BLOCK[k] = 1;
+    for (const k of footprint) this.worldGrid.BLOCK[k] = 1;
     if (!this.routeToTile(i, entranceJ)) {
-      for (const k of footprint) this.grid.BLOCK[k] = 0;
+      for (const k of footprint) this.worldGrid.BLOCK[k] = 0;
       this.toast('The hero needs a path to the south entrance.');
       return;
     }
 
     if (this.coop.isConnected()) {
-      for (const k of footprint) this.grid.BLOCK[k] = 0;
+      for (const k of footprint) this.worldGrid.BLOCK[k] = 0;
       this.setBlueprintMode(false);
       this.coop.sendBlueprintPlace(i, j);
       return;
@@ -420,10 +469,10 @@ export class HeroController {
   public applyBlueprintLocal(i: number, j: number, announce = true, placerName?: string): void {
     if (this.buildingSite) return;
     const inside = (x: number, z: number) => Math.abs(x - i) <= 1 && Math.abs(z - j) <= 1;
-    const level = this.grid.H[idx(i, j)];
+    const level = this.worldGrid.H[idx(i, j)];
     for (let z = j - 1; z <= j + 1; z++) {
       for (let x = i - 1; x <= i + 1; x++) {
-        this.grid.BLOCK[idx(x, z)] = 1;
+        this.worldGrid.BLOCK[idx(x, z)] = 1;
       }
     }
     if (inside(this.i, this.j)) {
@@ -457,9 +506,9 @@ export class HeroController {
       if (vertical) lineMesh.rotation.y = Math.PI / 2;
       mesh.add(lineMesh);
     }
-    this.scene.add(mesh);
+    this.villageScene.add(mesh);
     this.buildingSite = { i, j, mesh, stored: 0 };
-    this.grid.refreshGrid();
+    this.worldGrid.refreshGrid();
     this.setBlueprintMode(false);
     this.onBuildStatusChange?.();
     if (announce) {
@@ -573,19 +622,43 @@ export class HeroController {
     }
   }
 
-  public applyHouseCompletedLocal(i: number, j: number, roof = 'thatch', announce = true, builder?: string): void {
+  public applyHouseCompletedLocal(
+    i: number,
+    j: number,
+    roof = 'thatch',
+    announce = true,
+    builder?: string,
+    owner?: { ownerToken?: string; ownerName?: string }
+  ): void {
     if (this.buildingSite && this.buildingSite.i === i && this.buildingSite.j === j) {
-      this.scene.remove(this.buildingSite.mesh);
+      this.villageScene.remove(this.buildingSite.mesh);
       this.buildingSite = null;
     }
     for (let z = j - 1; z <= j + 1; z++) {
       for (let x = i - 1; x <= i + 1; x++) {
-        this.grid.BLOCK[idx(x, z)] = 1;
+        this.worldGrid.BLOCK[idx(x, z)] = 1;
       }
     }
-    const home = this.buildings.makeHouse(i, j, 'S', { roof });
+    const resolvedOwnerToken = owner?.ownerToken ?? (this.coop.isConnected() ? undefined : getOrCreateOwnerToken());
+    const resolvedOwnerName = owner?.ownerName ?? builder ?? this.name;
+    const home = this.buildings.makeHouse(i, j, 'S', {
+      roof,
+      kind: 'player',
+      ownerToken: resolvedOwnerToken,
+      label: `${resolvedOwnerName}'s House`,
+    });
+    if (!this.coop.isConnected()) {
+      saveOfflineHouse({
+        id: home.id,
+        i,
+        j,
+        roof,
+        ownerToken: resolvedOwnerToken,
+        ownerName: resolvedOwnerName,
+      });
+    }
     this.buildings.doorTiles.push(home.door);
-    this.grid.refreshGrid();
+    this.worldGrid.refreshGrid();
     this.onBuildStatusChange?.();
     if (announce) {
       this.toast(builder ? `${builder} finished the house · 100%!` : 'House complete · 100%');
@@ -863,7 +936,7 @@ export class HeroController {
         const z = arrow.pos.z - arrow.vel.z * step * fraction;
         const i = ti(x);
         const j = tj(z);
-        if (inGrid(i, j) && this.grid.TYPE[idx(i, j)] === T.RIVER) {
+        if (inGrid(i, j) && this.worldGrid.TYPE[idx(i, j)] === T.RIVER) {
           this.hitWater(arrow, x, z);
           continue;
         }
@@ -923,7 +996,7 @@ export class HeroController {
       if (arrow.pos.y <= gy || arrow.flightLeft === 0) {
         const i = ti(arrow.pos.x);
         const j = tj(arrow.pos.z);
-        if (inGrid(i, j) && this.grid.TYPE[idx(i, j)] === T.RIVER) {
+        if (inGrid(i, j) && this.worldGrid.TYPE[idx(i, j)] === T.RIVER) {
           this.hitWater(arrow, arrow.pos.x, arrow.pos.z);
           continue;
         }
@@ -1045,7 +1118,9 @@ export class HeroController {
 
   public update(dt: number, camYaw: number, camRight: THREE.Vector3): void {
     this.mesh.visible = this.marker.visible = true;
-    if (this.grid.gridOverlay) this.grid.gridOverlay.visible = true;
+    if (this.location === 'village' && this.worldGrid.gridOverlay) {
+      this.worldGrid.gridOverlay.visible = true;
+    }
     if (this.buildingSite) this.buildingSite.mesh.visible = true;
     this.shotTime = Math.min(BOW_SHOT_TIME, this.shotTime + dt);
     this.updateArrows(dt);
@@ -1056,6 +1131,7 @@ export class HeroController {
       let dx = 0;
       let dz = 0;
       if (direction) {
+        this.pendingArrival = null;
         const [right, back] = MOVE_DIRECTIONS[direction];
         const quadrant = Math.round(camYaw / (Math.PI / 2));
         const cos = Math.round(Math.cos((quadrant * Math.PI) / 2));
@@ -1078,14 +1154,19 @@ export class HeroController {
     if (this.step) {
       const step = this.step;
       step.progress = Math.min(1, step.progress + dt * 4.5);
-      this.x = wx(this.i) + step.dx * step.progress;
-      this.z = wz(this.j) + step.dz * step.progress;
+      this.x = this.grid.wx(this.i) + step.dx * step.progress;
+      this.z = this.grid.wz(this.j) + step.dz * step.progress;
       this.walkTime += dt * 12;
       frame = [1, 0, 2, 0][Math.floor(this.walkTime) % 4];
       if (step.progress === 1) {
         this.i += step.dx;
         this.j += step.dz;
         this.step = null;
+        if (!this.path.length && this.pendingArrival) {
+          const cb = this.pendingArrival;
+          this.pendingArrival = null;
+          cb();
+        }
       }
     }
     if (this.shotTarget) {
