@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clamp, pick, R, V3 } from '../utils/math';
+import { rockGeometry } from './Rocks';
 import {
   gableTex,
   mosqueWall,
@@ -860,10 +861,12 @@ export function buildBuildings(
 
   const firePit = (() => {
     const p = PCW.clone();
+    const stone = rockGeometry().scale(0.34, 0.34, 0.38);
     for (let k = 0; k < 9; k++) {
       const a = (k / 9) * Math.PI * 2;
-      const s = shadowed(new THREE.Mesh(new THREE.DodecahedronGeometry(0.17), MAT.rock));
-      s.position.set(p.x + Math.cos(a) * 0.6, p.y + 0.1, p.z + Math.sin(a) * 0.6);
+      const s = shadowed(new THREE.Mesh(stone, MAT.rock));
+      s.rotation.y = a;
+      s.position.set(p.x + Math.cos(a) * 0.6, p.y, p.z + Math.sin(a) * 0.6);
       scene.add(s);
     }
     for (let k = 0; k < 3; k++) {

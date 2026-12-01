@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { pick, R, rand, RI, shade } from '../utils/math';
 import { cnv, ctex, fr, line } from '../utils/canvas';
 import { pixelize } from '../utils/canvas';
+import { rockTexture } from './Rocks';
 
 export interface WallTextureSet {
   map: THREE.CanvasTexture;
@@ -329,7 +330,7 @@ export function createTextures(): {
     trunk: new THREE.MeshLambertMaterial({ color: 0x5a3a24, flatShading: true }),
     tuft: new THREE.MeshLambertMaterial({ map: TX.tuft, alphaTest: 0.5, side: THREE.DoubleSide }),
     wheat: new THREE.MeshLambertMaterial({ map: TX.wheat, alphaTest: 0.5, side: THREE.DoubleSide }),
-    rock: new THREE.MeshLambertMaterial({ map: TX.stone, flatShading: true }),
+    rock: new THREE.MeshLambertMaterial({ map: rockTexture(), flatShading: true }),
     hay: new THREE.MeshLambertMaterial({ map: TX.thatch }),
     stripes: new THREE.MeshLambertMaterial({ map: TX.stripes, side: THREE.DoubleSide }),
   };

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { R, rand, RI, V3 } from '../utils/math';
 import { mergeGeos } from '../utils/canvas';
+import { rockClusterGeometry } from './Rocks';
 import { shadowed, type SharedMaterials } from './Textures';
 import { clearing, idx, N, PC, riverC, T, TOWN_SIZE, WorldGrid, wx, wz } from './WorldGrid';
 
@@ -144,7 +145,7 @@ export function buildVegetation(
 
   inst(cross, MAT.tuft, tufts, [0.8, 1.3], false);
   inst(cross, MAT.wheat, wheat, [1.1, 1.5], false);
-  inst(new THREE.DodecahedronGeometry(0.25), MAT.rock, rocks, [0.6, 1.4], true);
+  inst(rockClusterGeometry(), MAT.rock, rocks, [0.6, 1.4], true);
 
   for (let n = 0; n < 5; n++) {
     const x = wx(RI(0, 2)) + R(-0.3, 0.3);
