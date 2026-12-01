@@ -1,19 +1,13 @@
+import type { IncomingMessage } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { TRAVELER_FRAME_COUNT } from '../src/entities/TravelerFrames';
 import { CoopWorldStore } from './coopWorld';
-
-export interface TravelerLook {
-  skin: string;
-  hair: string;
-  shirt: string;
-  pants: string;
-  hatCol: string;
-}
+import { resolveToken, type PlayerIdentity } from './auth/authService';
+import { createGuestName } from './auth/guestToken';
 
 export interface PlayerData {
   id: string;
   name: string;
-  look: TravelerLook;
   x: number;
   z: number;
   face: 1 | -1;
@@ -23,15 +17,6 @@ export interface PlayerData {
   location: string;
   lastUpdate: number;
 }
-
-const TRAVELER_PALETTES: TravelerLook[] = [
-  { skin: '#c68a5e', hair: '#3b2416', shirt: '#3f91a0', pants: '#333a54', hatCol: '#274c69' },
-  { skin: '#f1c7a0', hair: '#6b3e1f', shirt: '#a8453a', pants: '#3a3448', hatCol: '#5e2420' },
-  { skin: '#e0ac83', hair: '#e3c060', shirt: '#4f8a4b', pants: '#3b2e23', hatCol: '#2b5230' },
-  { skin: '#f5d6b8', hair: '#1d1a22', shirt: '#6c4fa0', pants: '#2d2b3e', hatCol: '#412d68' },
-  { skin: '#c68a5e', hair: '#c94a2a', shirt: '#c07a32', pants: '#3b2f26', hatCol: '#6e4219' },
-  { skin: '#8d5a3b', hair: '#8a8a8a', shirt: '#3a6fa8', pants: '#2a3040', hatCol: '#1f3e60' },
-];
 
 const PLAZA_SPAWN_TILES: Array<[number, number]> = [
   [22, 25],
@@ -45,96 +30,131 @@ const PLAZA_SPAWN_TILES: Array<[number, number]> = [
 const wx = (i: number): number => i - 22 + 0.5;
 const wz = (j: number): number => j - 22 + 0.5;
 
-const LOCATION_RE = /^(village|room:house_\d+_\d+)$/;
+const LOCATION_RE = /^(village|room:house_\d+_\d+(?:_[\w-]+)?)$/;
 
 export class MultiplayerServer {
   public wss: WebSocketServer;
   private players: Map<string, PlayerData> = new Map();
+  private principals = new Map<string, string>();
   private sockets: Map<string, WebSocket> = new Map();
   private broadcastInterval: NodeJS.Timeout | null = null;
   private nextPlayerNumber = 1;
-  private readonly coop = new CoopWorldStore();
+  private readonly coop: CoopWorldStore;
 
-  constructor(serverOptions?: { noServer?: boolean; port?: number }) {
+  constructor(serverOptions?: { noServer?: boolean; port?: number }, private readonly now = Date.now) {
+    this.coop = new CoopWorldStore(now);
     this.wss = new WebSocketServer({ ...(serverOptions || { noServer: true }), maxPayload: 262144 });
     this.setupListeners();
     this.startBroadcastLoop();
   }
 
   private setupListeners(): void {
-    this.wss.on('connection', (ws: WebSocket) => {
-      const playerId = `player_${Math.random().toString(36).substring(2, 9)}`;
-      const index = this.nextPlayerNumber - 1;
-      const playerName = index === 0 ? 'Rowan' : `Traveler_${this.nextPlayerNumber}`;
-      this.nextPlayerNumber++;
-
-      const look = TRAVELER_PALETTES[index % TRAVELER_PALETTES.length];
-      const [si, sj] = PLAZA_SPAWN_TILES[index % PLAZA_SPAWN_TILES.length];
-
-      const newPlayer: PlayerData = {
-        id: playerId,
-        name: playerName,
-        look,
-        x: wx(si),
-        z: wz(sj),
-        face: 1,
-        frame: 0,
-        crouch: 0,
-        swing: 0,
-        location: 'village',
-        lastUpdate: Date.now(),
-      };
-
-      this.players.set(playerId, newPlayer);
-      this.sockets.set(playerId, ws);
-
-      console.log(`[Multiplayer] 🎮 ${playerName} (${playerId}) connected. Total: ${this.players.size}`);
-
-      const existingList = Array.from(this.players.values()).filter((p) => p.id !== playerId);
-      ws.send(
-        JSON.stringify({
-          type: 'welcome',
-          id: playerId,
-          player: newPlayer,
-          existingPlayers: existingList,
-          worldState: this.coop.getSnapshot(),
-        })
-      );
-
-      this.broadcast(
-        {
-          type: 'player_joined',
-          player: newPlayer,
-        },
-        playerId
-      );
-
-      ws.on('message', (data: string | Buffer) => {
-        try {
-          const msg = JSON.parse(data.toString());
-          this.handleClientMessage(playerId, msg, ws);
-        } catch (err) {
-          console.error('[Multiplayer] Invalid message format:', err);
-        }
-      });
-
-      ws.on('close', () => {
-        console.log(`[Multiplayer] 🚪 ${newPlayer.name} (${playerId}) disconnected.`);
-        this.players.delete(playerId);
-        this.sockets.delete(playerId);
-        this.broadcast({
-          type: 'player_left',
-          id: playerId,
-        });
-      });
-
-      ws.on('error', (err) => {
-        console.error(`[Multiplayer] Socket error for ${playerId}:`, err);
-      });
+    this.wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
+      void this.handleConnection(ws, req);
     });
   }
 
-  private handleClientMessage(playerId: string, msg: any, ws: WebSocket): void {
+  private async handleConnection(ws: WebSocket, req: IncomingMessage): Promise<void> {
+    const { identity, owner, accountToken } = await this.resolveIdentity(req);
+    const playerId = `player_${Math.random().toString(36).substring(2, 9)}`;
+    const principal = owner ?? playerId;
+    const index = this.nextPlayerNumber - 1;
+    this.nextPlayerNumber++;
+
+    const [si, sj] = PLAZA_SPAWN_TILES[index % PLAZA_SPAWN_TILES.length];
+
+    const newPlayer: PlayerData = {
+      id: playerId,
+      name: identity.name,
+      x: wx(si),
+      z: wz(sj),
+      face: 1,
+      frame: 0,
+      crouch: 0,
+      swing: 0,
+      location: 'village',
+      lastUpdate: Date.now(),
+    };
+
+    this.players.set(playerId, newPlayer);
+    this.sockets.set(playerId, ws);
+    this.principals.set(playerId, principal);
+
+    console.log(`[Multiplayer] 🎮 ${newPlayer.name} (${playerId}) connected. Total: ${this.players.size}`);
+
+    const existingList = Array.from(this.players.values()).filter((p) => p.id !== playerId);
+    ws.send(
+      JSON.stringify({
+        type: 'welcome',
+        id: playerId,
+        player: newPlayer,
+        role: identity.role,
+        existingPlayers: existingList,
+        worldState: this.coop.getSnapshot(),
+        serverTime: this.now(),
+        ownedHouseIds: this.coop.ownedHouseIds(principal),
+        canDestroyBlueprint: this.coop.canDestroyBlueprint(principal),
+      })
+    );
+
+    this.broadcast(
+      {
+        type: 'player_joined',
+        player: newPlayer,
+      },
+      playerId
+    );
+
+    ws.on('message', (data: string | Buffer) => {
+      try {
+        const msg = JSON.parse(data.toString());
+        this.handleClientMessage(playerId, principal, msg, ws, accountToken);
+      } catch (err) {
+        console.error('[Multiplayer] Invalid message format:', err);
+      }
+    });
+
+    ws.on('close', () => {
+      console.log(`[Multiplayer] 🚪 ${newPlayer.name} (${playerId}) disconnected.`);
+      this.players.delete(playerId);
+      this.sockets.delete(playerId);
+      this.principals.delete(playerId);
+      this.broadcast({
+        type: 'player_left',
+        id: playerId,
+      });
+    });
+
+    ws.on('error', (err) => {
+      console.error(`[Multiplayer] Socket error for ${playerId}:`, err);
+    });
+  }
+
+  private async resolveIdentity(req: IncomingMessage): Promise<{ identity: PlayerIdentity; owner?: string; accountToken?: string }> {
+    let token: string | null = null;
+    try {
+      token = new URL(req.url ?? '/', 'http://localhost').searchParams.get('token');
+    } catch {
+      token = null;
+    }
+    try {
+      const identity = await resolveToken(token);
+      if (identity) {
+        return {
+          identity,
+          owner: identity.accountId ?? token ?? undefined,
+          accountToken: identity.kind === 'account' ? token ?? undefined : undefined,
+        };
+      }
+    } catch (err) {
+      console.error('[Multiplayer] Failed to resolve token:', (err as Error).message);
+    }
+    return {
+      identity: { kind: 'guest', role: 'player', name: createGuestName() },
+    };
+  }
+
+  private handleClientMessage(playerId: string, principal: string, msg: any, ws: WebSocket, accountToken?: string): void {
     const player = this.players.get(playerId);
     if (!player) return;
 
@@ -229,24 +249,36 @@ export class MultiplayerServer {
         const i = Number(msg.i);
         const j = Number(msg.j);
         const ownerToken = typeof msg.ownerToken === 'string' ? msg.ownerToken : undefined;
-        const res = this.coop.placeBlueprint(i, j, ownerToken, player.name);
+        const res = this.coop.placeBlueprint(i, j, ownerToken, player.name, msg.roof, principal);
         if (!res.ok) {
           ws.send(JSON.stringify({ type: 'action_rejected', action: 'blueprint_place', message: res.reason }));
           return;
         }
         this.broadcast({
           type: 'blueprint_placed',
+          id: res.site.id,
           i: res.site.i,
           j: res.site.j,
+          roof: res.site.roof,
           playerId,
           playerName: player.name,
         });
         break;
       }
 
+      case 'blueprint_destroy': {
+        const res = this.coop.destroyBlueprint(msg.id, principal);
+        if (!res.ok) {
+          ws.send(JSON.stringify({ type: 'action_rejected', action: 'blueprint_destroy', message: res.reason }));
+          return;
+        }
+        this.broadcast({ type: 'blueprint_destroyed', id: res.id, drop: res.drop });
+        break;
+      }
+
       case 'wood_deposit': {
         const amount = Number(msg.amount);
-        const res = this.coop.depositWood(amount);
+        const res = this.coop.depositWood(amount, msg.siteId);
         if (!res.ok) {
           ws.send(JSON.stringify({ type: 'action_rejected', action: 'wood_deposit', message: res.reason }));
           return;
@@ -257,21 +289,29 @@ export class MultiplayerServer {
           playerName: player.name,
           accepted: res.accepted,
           stored: res.stored,
+          completesAt: res.completesAt,
+          serverTime: this.now(),
         });
-        if (res.completedHouse) {
-          this.broadcast({
-            type: 'house_completed',
-            id: res.completedHouse.id,
-            i: res.completedHouse.i,
-            j: res.completedHouse.j,
-            roof: res.completedHouse.roof,
-            ownerToken: res.completedHouse.ownerToken,
-            ownerName: res.completedHouse.ownerName,
-            room: res.room,
-            playerId,
-            playerName: player.name,
-          });
+        break;
+      }
+
+      case 'construction_speed_up': {
+        void this.speedUpConstruction(ws, accountToken, msg.siteId);
+        break;
+      }
+
+      case 'house_move':
+      case 'house_destroy': {
+        const id = typeof msg.id === 'string' ? msg.id : '';
+        const destination: [number, number] | undefined = msg.type === 'house_move' ? [msg.i, msg.j] : undefined;
+        const result = this.coop.changeHouse(id, principal, this.players.values(), player, destination);
+        if (!result.ok) {
+          ws.send(JSON.stringify({ type: 'action_rejected', action: msg.type, message: result.reason }));
+          return;
         }
+        this.broadcast(destination
+          ? { type: 'house_moved', id, i: destination[0], j: destination[1] }
+          : { type: 'house_destroyed', id });
         break;
       }
 
@@ -294,8 +334,45 @@ export class MultiplayerServer {
     }
   }
 
+  private async speedUpConstruction(ws: WebSocket, token: string | undefined, siteId: unknown): Promise<void> {
+    const reject = (message: string): void => {
+      ws.send(JSON.stringify({ type: 'action_rejected', action: 'construction_speed_up', message }));
+    };
+    let identity: PlayerIdentity | null;
+    try {
+      identity = await resolveToken(token);
+    } catch {
+      if (ws.readyState === WebSocket.OPEN) reject('Could not verify your role.');
+      return;
+    }
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (identity?.kind !== 'account' || identity.role !== 'admin') {
+      ws.send(JSON.stringify({ type: 'role_updated', role: 'player' }));
+      reject('Only admins can speed up construction.');
+      return;
+    }
+
+    const result = this.coop.accelerateConstruction(siteId);
+    if (!result.ok) {
+      reject(result.reason);
+      return;
+    }
+    this.broadcast({
+      type: 'construction_accelerated', siteId: result.id, completesAt: result.completesAt, serverTime: result.serverTime,
+    });
+  }
+
   private startBroadcastLoop(): void {
     this.broadcastInterval = setInterval(() => {
+      const completed = this.coop.completeHouse();
+      if (completed) {
+        for (const [playerId, ws] of this.sockets) {
+          if (ws.readyState !== WebSocket.OPEN) continue;
+          const principal = this.principals.get(playerId);
+          const canManage = principal !== undefined && this.coop.ownsHouse(completed.house.id, principal);
+          ws.send(JSON.stringify({ type: 'house_completed', ...completed.house, room: completed.room, canManage }));
+        }
+      }
       if (this.players.size === 0) return;
       const payload = JSON.stringify({
         type: 'state_sync',
@@ -322,6 +399,12 @@ export class MultiplayerServer {
 
   public stop(): void {
     if (this.broadcastInterval) clearInterval(this.broadcastInterval);
+    for (const ws of this.sockets.values()) {
+      ws.terminate();
+    }
+    this.sockets.clear();
+    this.principals.clear();
+    this.players.clear();
     this.wss.close();
   }
 }

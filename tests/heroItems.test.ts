@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BoxGeometry, Group, MeshBasicMaterial, Scene, Vector3 } from 'three';
+import { idx, N } from '../src/world/WorldGrid.ts';
 import { HeroController } from '../src/entities/HeroController.ts';
 
 function makeHero() {
   const deposits: number[] = [];
+  const scene = new Scene();
+  const grid = { walkable: () => true, canStep: () => true, groundY: () => 0 };
   const hero: HeroController = Object.assign(Object.create(HeroController.prototype), {
-    scene: new Scene(),
-    grid: { walkable: () => true, canStep: () => true, groundY: () => 0 },
+    scene,
+    villageScene: scene,
+    worldGrid: grid,
+    blueprintPreview: new Group(),
+    grid,
     logGeometry: new BoxGeometry(),
     logMaterials: [new MeshBasicMaterial()],
     nextThrownDrop: 0,
@@ -50,7 +56,7 @@ test('throwing uses the selected resource and puts the chosen quantity on the gr
 
 test('delivery requires equipped wood and reserves it until the server responds', () => {
   const { hero, deposits } = makeHero();
-  hero.buildingSite = { i: 20, j: 18, stored: 2, mesh: new Group() };
+  hero.buildingSite = { i: 20, j: 18, stored: 2, mesh: new Group(), roof: 'thatch', shared: { id: 'blueprint', canDestroy: true } };
   hero.routeToTile = () => [];
   hero.beginDelivery(2);
   assert.equal(hero.interaction, undefined);
@@ -67,4 +73,27 @@ test('delivery requires equipped wood and reserves it until the server responds'
   hero.resolveWoodDeposit(1);
   assert.equal(hero.wood, 4);
   assert.equal(hero.throwLimit, 4);
+});
+
+test('destroying an offline blueprint restores its footprint and drops the stored wood', () => {
+  const { hero } = makeHero();
+  const blocked = idx(20, 18);
+  const existingObstacle = idx(19, 18);
+  const marks = new Uint8Array(N * N);
+  marks[blocked] = marks[existingObstacle] = 1;
+  let refreshed = false;
+  Object.assign(Reflect.get(hero, 'worldGrid'), { BLOCK: marks, refreshGrid: () => { refreshed = true; } });
+  Reflect.set(hero, 'toast', () => {});
+
+  const mesh = new Group();
+  hero.scene.add(mesh);
+  hero.buildingSite = { i: 20, j: 18, stored: 2, mesh, roof: 'thatch', blockedTiles: [blocked] };
+  hero.destroyBlueprint(hero.buildingSite);
+
+  assert.equal(hero.buildingSite, null);
+  assert.equal(mesh.parent, null);
+  assert.equal(marks[blocked], 0);
+  assert.equal(marks[existingObstacle], 1);
+  assert.equal(refreshed, true);
+  assert.deepEqual(hero.woodDrops.map(({ i, j, quantity, local }) => [i, j, quantity, local]), [[20, 20, 2, true]]);
 });

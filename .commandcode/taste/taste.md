@@ -1,0 +1,2 @@
+- Prefers real database migration tooling (e.g. `node-pg-migrate` with versioned migration files) over hand-written raw DDL/queries for schema changes. Confidence: 0.85
+- Prefers auth prompts as an overlay dialog on top of the live, real-time-rendered map rather than a dedicated blocking auth page. Confidence: 0.8

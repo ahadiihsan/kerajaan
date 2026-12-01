@@ -3,88 +3,104 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Emberbrook Hollow</title>
+<title>Kerajaan</title>
 <link rel="stylesheet" href="/src/style.css">
 </head>
 <body>
 <canvas id="c"></canvas>
 
-<div id="title"><div class="crest">⚜</div><div><h1>Emberbrook Hollow</h1><p>RPG · FREE EXPLORATION</p></div></div>
-
 <div id="worldLabels" aria-hidden="true"></div>
+
+<button id="playerCard" class="playerCard" aria-haspopup="dialog" aria-controls="profile" title="View your traveler">
+  <span class="playerCardFrame">
+    <span id="playerPortrait" class="playerPortrait"><canvas id="playerPortraitCanvas" width="16" height="16"></canvas></span>
+  </span>
+  <span id="playerLevel" class="playerBadge">Lv.1</span>
+</button>
+
 <section id="chat" aria-label="Local chat">
   <div class="chatBar">
-    <button id="chatToggle" class="btn panel" aria-controls="chatPanel" aria-expanded="false">Chat</button>
+    <button id="chatToggle" data-icon="chat" class="btn panel" aria-controls="chatPanel" aria-expanded="false">Chat</button>
     <span id="mpStatus" class="panel" title="Multiplayer status">Offline · 1 online</span>
   </div>
   <div id="chatPanel" class="panel hide">
     <ul id="chatLog" role="log" aria-label="Chat messages" tabindex="0"></ul>
     <form id="chatForm">
       <input id="chatInput" type="text" aria-label="Village chat message" placeholder="Say something (/name Name)" maxlength="120" autocomplete="off">
-      <button class="btn" type="submit">Send</button>
+      <button class="btn iconButton" type="submit" data-icon="send" aria-label="Send message" title="Send message"></button>
     </form>
   </div>
 </section>
 
-<button id="deckToggle" class="btn panel" aria-controls="deck" aria-expanded="false">🎲 DM Deck</button>
+<button id="deckToggle" data-icon="menu" class="btn panel" aria-controls="deck" aria-expanded="false">DM Deck</button>
 <aside id="deck" class="panel collapsed" inert>
-  <header><span>Dungeon Master Deck</span><span>⚜</span></header>
+  <header><span>Dungeon Master Deck</span></header>
   <section>
-    <h3>⏳ Day / Night</h3>
+    <h3><span data-icon="hourglass" aria-hidden="true"></span>Day / Night</h3>
     <div class="row"><input id="time" type="range" min="0" max="24" step="0.01" value="17.6"><output id="timeOut">17:36</output></div>
-    <div class="sub"><span id="phase">Golden Hour</span><span>🌙 · 🌅 · ☀ · 🌇</span></div>
+    <div class="sub"><span id="phase">Golden Hour</span></div>
     <label class="chk"><input id="flow" type="checkbox"> Let time flow</label>
   </section>
   <section>
-    <h3>🌦 Weather</h3>
+    <h3><span data-icon="sun" aria-hidden="true"></span>Weather</h3>
     <div class="row"><input id="weather" class="plain" type="range" min="0" max="1" step="0.001" value="0"><output id="weatherOut">Clear</output></div>
     <div class="grid2" style="margin-top:10px">
-      <button class="btn" data-preset="golden">🌅 Golden Hour</button>
-      <button class="btn" data-preset="midnight">🏮 Midnight Lanterns</button>
-      <button class="btn" data-preset="storm">⛈ Heavy Thunderstorm</button>
-      <button class="btn" data-preset="noon">☀ Bright Noon</button>
+      <button class="btn" data-preset="golden">Golden Hour</button>
+      <button class="btn" data-preset="midnight">Midnight Lanterns</button>
+      <button class="btn" data-preset="storm">Heavy Thunderstorm</button>
+      <button class="btn" data-preset="noon">Bright Noon</button>
     </div>
   </section>
   <section>
-    <h3>⚔ World Events</h3>
+    <h3><span data-icon="swords" aria-hidden="true"></span>World Events</h3>
     <div class="events">
-      <button id="evFestival" class="btn">🎉 Harvest Festival</button>
-      <button id="evRaid" class="btn danger">🐉 Dragon Raid</button>
-      <button id="evPeace" class="btn">🕊 Restore Peace</button>
+      <button id="evFestival" data-icon="sun" class="btn">Harvest Festival</button>
+      <button id="evRaid" data-icon="swords" class="btn danger">Dragon Raid</button>
+      <button id="evPeace" data-icon="sun" class="btn">Restore Peace</button>
     </div>
   </section>
   <section>
-    <h3>🎥 Lens</h3>
+    <h3><span data-icon="compass" aria-hidden="true"></span>Lens</h3>
     <div class="row"><span style="font-size:12px;width:62px">Tilt-shift</span><input id="tilt" class="plain" type="range" min="0" max="1.6" step="0.01" value="1"></div>
     <div class="row" style="margin-top:8px"><span style="font-size:12px;width:62px">Focus</span><input id="focus" class="plain" type="range" min="0.25" max="0.75" step="0.005" value="0.5"></div>
     <label class="chk"><input id="orbit" type="checkbox" checked> Gentle auto-orbit</label>
     <label class="chk"><input id="ffToggle" type="checkbox" checked> Fireflies &amp; pollen</label>
   </section>
   <section>
-    <h3>🎵 Soundtrack</h3>
-    <div class="row"><button id="musicBtn" class="btn">🔈 Start Music</button><input id="vol" class="plain" type="range" min="0" max="1" step="0.01" value="0.7"></div>
+    <h3><span data-icon="music" aria-hidden="true"></span>Soundtrack</h3>
+    <div class="row"><button id="musicBtn" data-icon="music" class="btn">Start Music</button><input id="vol" class="plain" type="range" min="0" max="1" step="0.01" value="0.7"></div>
     <div id="nowPlaying">♪ Click anywhere to wake the bards</div>
   </section>
 </aside>
 
+<div id="minimap" role="group" aria-label="World map">
+  <button id="minimapBtn" class="minimapRing" aria-label="World map — click a spot to look there" title="World map">
+    <canvas id="minimapCanvas" width="288" height="288" aria-hidden="true"></canvas>
+  </button>
+  <span class="minimapStud n" aria-hidden="true"></span>
+  <span class="minimapStud e" aria-hidden="true"></span>
+  <span class="minimapStud s" aria-hidden="true"></span>
+  <span class="minimapStud w" aria-hidden="true"></span>
+</div>
+
 <div id="inspector" class="panel off" inert>
-  <button class="btn x" id="inspClose">✕</button>
+  <button class="btn iconButton x" id="inspClose" data-icon="close" aria-label="Close villager inspector" title="Close villager inspector"></button>
   <div class="top">
     <canvas id="portrait" width="16" height="24"></canvas>
     <div style="flex:1;min-width:0">
       <div id="iName">—</div><div id="iClass">—</div>
-      <div class="bar" id="iHp"><i></i><span></span></div>
-      <div class="bar" id="iSta"><i></i><span></span></div>
-      <div class="bar" id="iXp"><i></i><span></span></div>
+      <div class="bar" id="iHp" data-icon="heart"><i></i><span></span></div>
+      <div class="bar" id="iSta" data-icon="stamina"><i></i><span></span></div>
+      <div class="bar" id="iXp" data-icon="gem"><i></i><span></span></div>
     </div>
   </div>
   <div class="stats" id="iStats"></div>
   <div class="kv"><span>Mood</span><b id="iMood">—</b></div>
   <div class="kv"><span>Activity</span><b id="iAct">—</b></div>
-  <div class="kv"><span>Purse</span><b id="iGold">—</b></div>
+  <div class="kv"><span>Purse</span><b id="iGold" data-icon="coin">—</b></div>
   <h4>Inventory</h4>
   <ul id="iInv"></ul>
-  <button class="btn" id="followBtn">📍 Follow with camera</button>
+  <button class="btn" id="followBtn" data-icon="compass">Follow with camera</button>
 </div>
 
 <div id="banner"><b></b><span></span></div>
@@ -93,27 +109,33 @@
   <div id="movePad" role="group" aria-label="Movement thumbstick">
     <span id="moveThumb" aria-hidden="true"></span>
   </div>
-  <div id="chopProgress" class="panel hide" role="status"></div>
+  <div id="chopProgress" class="panel actionMeter hide" role="status">
+    <span id="chopProgressText"></span><progress id="chopMeter" aria-label="Chopping progress"></progress>
+  </div>
   <div id="buildStatus" class="panel hide">
-    <output id="buildProgress" aria-label="House progress"></output>
+    <div class="actionMeter">
+      <output id="buildProgress"></output><progress id="buildMeter" aria-label="House progress"></progress>
+    </div>
     <button id="depositWood" class="btn">Deposit wood</button>
+    <button id="speedUpConstruction" class="btn" type="button" hidden>Speed up (2×)</button>
+    <button id="destroyBlueprint" class="btn" hidden>Destroy blueprint</button>
   </div>
   <div id="playerActions">
     <button id="throwItem" class="btn hide">Throw</button>
     <label id="fishingMode" class="btn" hidden><input id="autoFish" type="checkbox"> Auto fish</label>
-    <button id="closeFishing" class="btn" hidden>Exit fishing</button>
-    <button id="playerCamera" class="btn" aria-label="Center on hero">Center</button>
+    <button id="closeFishing" data-icon="close" class="btn" hidden>Exit fishing</button>
+    <button id="playerCamera" data-icon="compass" class="btn iconButton" aria-label="Center on hero" title="Center on hero"></button>
   </div>
   <div id="toolBar" class="woodFrame" role="group" aria-label="Hotbar">
     <button id="openBag" class="itemSlot" aria-label="Open bag" aria-haspopup="dialog" title="Bag (B)">
-      <kbd aria-hidden="true">B</kbd><span class="bagIcon" aria-hidden="true">🎒</span>
+      <kbd aria-hidden="true">B</kbd><span class="bagIcon" aria-hidden="true"></span>
     </button>
   </div>
 </div>
 <dialog id="bag" class="woodFrame" aria-labelledby="bagTitle">
   <header>
     <h2 id="bagTitle">Traveler’s Bag</h2>
-    <form method="dialog"><button class="btn" autofocus>Close</button></form>
+    <form method="dialog"><button class="btn iconButton" data-icon="close" autofocus aria-label="Close bag" title="Close bag"></button></form>
   </header>
   <div id="bagCategories" role="group" aria-label="Bag category">
     <button id="showEquipment" class="btn" aria-pressed="true">Equipment</button>
@@ -129,6 +151,37 @@
     <div>
       <button class="btn" type="submit" id="quantityConfirm"></button>
       <button class="btn" type="submit" formmethod="dialog" formnovalidate>Cancel</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="blueprintRemoval" class="woodFrame" aria-labelledby="blueprintRemovalTitle" aria-describedby="blueprintRemovalDetails">
+  <form method="dialog">
+    <strong id="blueprintRemovalTitle">Destroy blueprint?</strong>
+    <p id="blueprintRemovalDetails">Construction progress will be lost. Any deposited wood will drop at the entrance.</p>
+    <div>
+      <button class="btn" value="cancel" autofocus>Cancel</button>
+      <button class="btn" value="destroy">Destroy blueprint</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="houseRemoval" class="woodFrame" aria-labelledby="houseRemovalTitle" aria-describedby="houseRemovalDetails">
+  <form method="dialog">
+    <strong id="houseRemovalTitle">Destroy house?</strong>
+    <p id="houseRemovalDetails">The house and its room furnishings will be permanently removed.</p>
+    <div>
+      <button class="btn" value="cancel" autofocus>Cancel</button>
+      <button class="btn" value="destroy">Destroy house</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="houseStyle" class="woodFrame" aria-labelledby="houseStyleLabel" aria-describedby="houseStyleCost">
+  <form>
+    <label id="houseStyleLabel" for="houseRoof">Building style</label>
+    <select id="houseRoof" autofocus></select>
+    <p id="houseStyleCost">Requires 6 wood. Construction takes 2 minutes after delivery.</p>
+    <div>
+      <button class="btn" type="submit">Confirm blueprint</button>
+      <button class="btn" type="submit" formmethod="dialog">Cancel</button>
     </div>
   </form>
 </dialog>
@@ -148,6 +201,12 @@
 <div id="toast" class="panel" role="status"></div>
 <div id="mapFade" aria-hidden="true"></div>
 
+<div id="houseActions" class="panel" role="group" aria-label="House actions" hidden>
+  <button id="moveHouse" class="btn" type="button">Move house</button>
+  <button id="destroyHouse" class="btn" type="button">Destroy house</button>
+  <span id="moveHouseHint" hidden>Choose a new plot</span>
+  <button id="cancelHouseMove" class="btn" type="button" hidden>Cancel move</button>
+</div>
 <button id="doorPrompt" class="btn panel hide" type="button"></button>
 
 <div id="roomBar" class="panel hide" role="region" aria-label="Room controls">
@@ -220,6 +279,67 @@
     </div>
   </form>
 </dialog>
+
+<dialog id="profile" class="pixelDialog" aria-labelledby="profileTitle">
+  <header class="pixelHeader">
+    <h2 id="profileTitle">Traveler Profile</h2>
+    <form method="dialog"><button class="btn iconButton" data-icon="close" autofocus aria-label="Close profile" title="Close profile"></button></form>
+  </header>
+  <div class="profileTop">
+    <span class="playerPortrait big"><canvas id="profilePortraitCanvas" width="16" height="24"></canvas></span>
+    <div class="profileMeta">
+      <p class="profileName" id="profileName">—</p>
+      <p class="profileClass" id="profileClass">Traveler · Level 1</p>
+      <p class="profileKind" id="profileKind">Guest</p>
+    </div>
+  </div>
+  <form id="profileForm" class="profileForm">
+    <label>Display name<input name="name" minlength="2" maxlength="20" autocomplete="nickname" required></label>
+    <div class="profileField"><span>Username</span><b id="profileUsername">Guest (no account)</b></div>
+    <div class="profileField"><span>Role</span><b id="profileRole">Player</b></div>
+    <p class="profileError" role="alert"></p>
+    <div class="profileActions">
+      <button class="btn" type="submit">Save name</button>
+      <button class="btn" type="button" id="profileSignOut">Sign out</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="authGate" class="panel" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+  <div class="authHead">
+    <div class="crest" aria-hidden="true">⚜</div>
+    <h1 id="authTitle">Kerajaan</h1>
+    <p>RPG · FREE EXPLORATION</p>
+  </div>
+
+  <div class="authStep" data-step="welcome">
+    <button class="btn authPrimary" id="authResume" hidden></button>
+    <button class="btn authPrimary" id="authGuest">Continue as Guest</button>
+    <button class="btn" id="authGoLogin">Sign In</button>
+    <button class="btn" id="authGoRegister">Create Account</button>
+    <p class="authHint">Guests get a random traveler name and can explore immediately. Create an account to keep your player name between visits.</p>
+  </div>
+
+  <form class="authStep" data-step="login" id="authLoginForm" hidden>
+    <h2>Welcome back</h2>
+    <label>Username<input name="username" autocomplete="username" minlength="3" maxlength="24" required></label>
+    <label>Password<input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+    <p class="authError" role="alert"></p>
+    <button class="btn authPrimary" type="submit">Sign In</button>
+    <button class="btn authLink" type="button" data-back>Back</button>
+  </form>
+
+  <form class="authStep" data-step="register" id="authRegisterForm" hidden>
+    <h2>Create your account</h2>
+    <label>Username<input name="username" autocomplete="username" minlength="3" maxlength="24" pattern="[A-Za-z0-9_]{3,24}" required></label>
+    <label>Password<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+    <label>Confirm password<input name="passwordConfirmation" type="password" autocomplete="new-password" minlength="8" required></label>
+    <p class="authError" role="alert"></p>
+    <button class="btn authPrimary" type="submit">Create Account</button>
+    <button class="btn authLink" type="button" data-back>Back</button>
+  </form>
+
+</div>
 
 <script type="module" src="/src/main.ts"></script>
 </body>

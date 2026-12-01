@@ -33,7 +33,7 @@ export const MODES: Record<
   },
   festival: {
     tempo: 138,
-    label: '🎉 Harvest Jig',
+    label: 'Harvest Jig',
     prog: [
       [67, 71, 74],
       [60, 64, 67],
@@ -139,7 +139,7 @@ export class AudioEngine {
     this.nextT = c.currentTime + 0.1;
     setInterval(() => this.tick(), 25);
     const btn = document.getElementById('musicBtn');
-    if (btn) btn.textContent = this.on ? '🔊 Music On' : '🔇 Muted';
+    if (btn) btn.textContent = this.on ? 'Music On' : 'Muted';
   }
 
   public resume(): void {
@@ -151,7 +151,7 @@ export class AudioEngine {
     this.on = on;
     if (this.ctx) this.master.gain.setTargetAtTime(on ? this.vol : 0, this.ctx.currentTime, 0.08);
     const btn = document.getElementById('musicBtn');
-    if (btn) btn.textContent = on ? '🔊 Music On' : '🔇 Muted';
+    if (btn) btn.textContent = on ? 'Music On' : 'Muted';
   }
 
   public setVol(v: number): void {

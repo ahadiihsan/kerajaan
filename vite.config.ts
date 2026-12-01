@@ -1,11 +1,16 @@
 import { defineConfig, Plugin } from 'vite';
 import path from 'path';
 import { MultiplayerServer } from './server/multiplayerServer';
+import { handleAuthRequest, isAuthRequest } from './server/auth/httpApi';
+import { runMigrations } from './server/migrations';
+import { loadEnvFiles } from './server/env';
+
+loadEnvFiles();
 
 function multiplayerPlugin(): Plugin {
   let mpServer: MultiplayerServer | null = null;
   return {
-    name: 'emberbrook-multiplayer',
+    name: 'kerajaan-multiplayer',
     configureServer(server) {
       if (!server.httpServer) return;
       mpServer = new MultiplayerServer({ noServer: true });
@@ -18,7 +23,23 @@ function multiplayerPlugin(): Plugin {
         }
       });
 
-      console.log('⚜ Emberbrook Hollow Multiplayer WebSocket engine attached on /ws');
+      server.middlewares.use((req, res, next) => {
+        if (isAuthRequest(req)) {
+          void handleAuthRequest(req, res);
+          return;
+        }
+        next();
+      });
+
+      runMigrations()
+        .then(() => console.log('🗄  Database migrations up to date'))
+        .catch((err: Error) => {
+          console.error('⚠️  Postgres unavailable; guests can still explore.');
+          console.error(`   ${err.message}`);
+        });
+
+      console.log('⚜ Kerajaan Multiplayer WebSocket engine attached on /ws');
+      console.log('🔐 Auth API attached on /api/auth');
     },
   };
 }

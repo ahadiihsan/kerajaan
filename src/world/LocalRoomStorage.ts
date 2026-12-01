@@ -59,13 +59,23 @@ export function loadOfflineHouses(): CompletedHouseState[] {
 
 export function saveOfflineHouse(house: CompletedHouseState): void {
   const houses = loadOfflineHouses();
-  if (!houses.some((h) => h.id === house.id)) {
-    houses.push(house);
-    writeJson(OFFLINE_HOUSES_KEY, houses);
-  }
+  writeJson(OFFLINE_HOUSES_KEY, [...houses.filter((h) => h.id !== house.id), house]);
   if (!loadOfflineRoom(house.id)) {
     saveOfflineRoom(createDefaultRoomLayout(house.id, house.ownerToken, house.ownerName));
   }
+}
+
+export function moveOfflineHouse(id: string, i: number, j: number): void {
+  writeJson(OFFLINE_HOUSES_KEY, loadOfflineHouses().map((house) =>
+    house.id === id ? { ...house, i, j } : house
+  ));
+}
+
+export function removeOfflineHouse(id: string): void {
+  writeJson(OFFLINE_HOUSES_KEY, loadOfflineHouses().filter((house) => house.id !== id));
+  const rooms = readJson<Record<string, RoomLayout>>(OFFLINE_ROOMS_KEY, {});
+  delete rooms[id];
+  writeJson(OFFLINE_ROOMS_KEY, rooms);
 }
 
 export function loadOfflineRoom(houseId: string): RoomLayout | null {
